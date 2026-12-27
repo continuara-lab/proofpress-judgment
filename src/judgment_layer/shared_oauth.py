@@ -48,7 +48,12 @@ def allowed_redirect(value):
     parsed = urlsplit(value)
     if parsed.username or parsed.password or parsed.fragment:
         return False
-    # Dogfood only: OpenAI's hosted connector callbacks and local loopback clients.
+    # Grok Bot uses fixed HTTPS callbacks on its hosted connector backend.
+    if value in {
+        'https://www.cursor.com/agents/mcp/oauth/callback',
+        'https://www.cursor.com/bot/mcp/oauth/callback',
+    }:
+        return True
     if parsed.scheme=='https' and parsed.netloc=='chatgpt.com':
         return parsed.path.startswith('/connector/oauth/') and not parsed.query
     return (parsed.scheme=='http' and parsed.hostname in {'127.0.0.1','localhost','::1'}

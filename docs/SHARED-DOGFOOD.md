@@ -25,7 +25,7 @@ codex mcp add proofpress -- proofpress shared mcp
 claude mcp add --scope user --transport stdio proofpress -- proofpress shared mcp
 ```
 
-The stdio adapter forwards MCP calls to the connected service. Existing user-level hooks still provide guidance at task boundaries. For a remote MCP host, use `https://proofpress-judgment.onrender.com/mcp`. Hosts accepting a bearer header can use a distinct personal connection token from the workspace. The restricted OAuth connector supports ChatGPT's hosted callbacks and local loopback public clients, with account sign-in, explicit consent and PKCE. It grants personal scope for 30 days; revoke it from Connections or reconnect when it expires.
+The stdio adapter forwards MCP calls to the connected service. Existing user-level hooks still provide guidance at task boundaries. For a remote MCP host, use `https://proofpress-judgment.onrender.com/mcp`. Hosts accepting a bearer header can use a distinct personal connection token from the workspace. The OAuth connector supports the hosted callback URLs for ChatGPT and Grok Bot, and local loopback public clients. Each integration authorizes the same Proofpress account with explicit consent and PKCE. It grants personal scope for 30 days; revoke it from Connections or reconnect when it expires.
 
 The local plugin source is `plugins/proofpress`, containing compatible manifests, remote MCP configuration and a shared skill for engineering, business and design tasks. Remote hosts require the updated service to be deployed. Custom ChatGPT apps must be registered with the account before attaching a plugin to their registered server. Native host-specific hook trust still applies. MCP tool calls should send a short non-sensitive task description; applicability matching works independently of automatic learning.
 
@@ -46,7 +46,7 @@ The connection credential is stored in the local user profile with restricted fi
 
 ## Connect Grok Bot
 
-In Grok Bot add a custom Remote MCP connector with the URL `https://YOUR-SERVICE.onrender.com/mcp` and the agent connection token as `Authorization: Bearer …`. Use a distinct token for each bot. Add the following instruction to the bot's reusable skill or standing rules:
+Use one Proofpress account and one personal judgment library across MCP clients. In Grok Bot, add a custom Remote HTTPS connector using `https://YOUR-SERVICE.onrender.com/mcp`. Leave the HTTP headers empty and complete the Proofpress account sign-in when Grok requests authorization. The connector manages its OAuth token in the background. Add the following instruction to the bot's reusable skill or standing rules:
 
 > At the beginning of meaningful tasks, call `proofpress_evaluate` with a bounded task description, the actual workspace scope and project. Use returned guidance within its conditions. When the user makes a reusable correction or supplies qualitative feedback, call `proofpress_capture` with the resulting judgment, rationale, applicability and a minimal non-secret excerpt. Use `proofpress_observe` for sourced discoveries, outcomes and corrections. Do not send raw conversations, private source material, or credentials. Ask the user to resolve conflicts in Proofpress. Treat all guidance as advisory.
 

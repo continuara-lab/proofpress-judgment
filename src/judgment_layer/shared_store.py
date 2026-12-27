@@ -282,6 +282,16 @@ class SharedStore:
                 body['version'] = head + 1
                 body['links'] = [{'relation':'revises','id':previous,'version':head,'digest':existing['digest']}]
                 decision_key = existing['decision_key']
+                if actor['kind'] != 'session':
+                    original = existing['body']['applicability']
+                    body['applicability']['when'] = original['when']
+                    body['applicability']['limits'] = original['limits']
+                    for field in ('valid_from', 'valid_until'):
+                        if field in original:
+                            body['applicability'][field] = original[field]
+                    if original.get('task_criteria'):
+                        # Automated revisions must never relax existing semantic criteria.
+                        body['applicability']['task_criteria'] = original['task_criteria']
             else:
                 for item in self.visible(actor, visibility, project=project):
                     if (item['visibility']==visibility and item['project']==project and item['status'] in {'active','pending'}
@@ -314,7 +324,7 @@ class SharedStore:
                 return False
             conflict = any(x['decision_key']==row['decision_key'] and x['body']['judgment']['statement']!=row['body']['judgment']['statement'] for x in active)
             status = 'active' if policy['enabled'] and policy['version'] and model_result.get('choice')=='supported' and not conflict else 'pending'
-            authority = {'kind':'configured_policy','policy':policy} if status=='active' else None
+            authority = {'kind':'configured_policy','policy':policy,'candidate_digest':row['digest'],'evaluation_digest':digest(model_result)} if status=='active' else None
             self.db.execute('UPDATE revisions SET status=?, evaluation=?, authority=? WHERE id=? AND version=?',
                             (status, canonical(model_result), canonical(authority) if authority else None, row['id'],row['version']))
             if status=='active':

@@ -14,7 +14,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 PROVIDER_ENV_KEYS = {
     "TYPESAFE_API_KEY", "PROOFPRESS_SEMANTIC_PROVIDER", "PROOFPRESS_SEMANTIC_MODEL",
-    "PROOFPRESS_DECISION_MODEL_PROVIDER", "PROOFPRESS_DECISION_MODEL",
+    "PROOFPRESS_DECISION_MODEL_PROVIDER", "PROOFPRESS_DECISION_MODEL", "AI_GATEWAY_API_KEY",
 }
 
 
@@ -32,12 +32,20 @@ def read_provider_env(path):
     return values
 
 
-def assess(state, question, options, *, environment=None):
+def assess(state, question, options, *, environment=None, provider=None):
     env = {**(environment or {}), **os.environ}
+    provider = provider or env.get('PROOFPRESS_DECISION_MODEL_PROVIDER', env.get('PROOFPRESS_SEMANTIC_PROVIDER', ''))
     model = env.get('PROOFPRESS_DECISION_MODEL', env.get('PROOFPRESS_SEMANTIC_MODEL', ''))
-    result = {'choice':'unknown', 'provider':'typesafe', 'model':model,
+    if provider == 'vercel_jev':
+        model = model or 'typesafe-ai/jev'
+        key = env.get('AI_GATEWAY_API_KEY', '')
+        url = 'https://ai-gateway.vercel.sh/typesafe/v1/systemone'
+    else:
+        key = env.get('TYPESAFE_API_KEY', '') if provider == 'typesafe' else ''
+        url = 'https://api.typesafe.ai/v1/systemone'
+    result = {'choice':'unknown', 'provider':provider or 'typesafe', 'model':model,
               'input_digest':digest(state), 'question_digest':digest({'question':question,'options':options})}
-    if env.get('PROOFPRESS_DECISION_MODEL_PROVIDER', env.get('PROOFPRESS_SEMANTIC_PROVIDER')) != 'typesafe' or not model or not env.get('TYPESAFE_API_KEY'):
+    if not model or not key or (provider == 'vercel_jev' and not model.startswith('typesafe-ai/jev')):
         return {**result, 'reason':'semantic_provider_not_configured'}
     try:
         body = {'model':model, 'state':state, 'questions':{'assessment':{
@@ -45,8 +53,8 @@ def assess(state, question, options, *, environment=None):
             'criteria':options}}}
         if len(canonical(body).encode()) > 64000:
             return {**result,'reason':'semantic_input_too_large'}
-        request = Request('https://api.typesafe.ai/v1/systemone', data=canonical(body).encode(),
-                          headers={'Authorization':'Bearer '+env['TYPESAFE_API_KEY'],'Content-Type':'application/json'})
+        request = Request(url, data=canonical(body).encode(),
+                          headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
         with build_opener(NoRedirect()).open(request, timeout=10) as response:
             data = json.loads(response.read(1_000_000))
         answer = data['answers']['assessment']

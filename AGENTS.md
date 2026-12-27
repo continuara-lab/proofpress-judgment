@@ -1,10 +1,15 @@
 # Judgment Layer
 
-Build the smallest useful single-person judgment lifecycle. Keep portable AJF
+Build a local and shared personal/team judgment lifecycle. Keep portable AJF
 content separate from local review authority and current eligibility.
 
 - Capture and revise create candidates. Do not add admission through editable
-  record fields or agent instructions. Manual admission is the only v0 mode.
+  record fields or agent instructions. Local judgment admission remains manual.
+  Shared advisory guidance may be auto-enabled only under a separate, explicitly
+  human-configured policy after bounded evidence evaluation, deterministic checks,
+  and conflict checks against the current active set. Bind the effective policy
+  and exact candidate revision to the event; keep automatic activation distinct
+  from human review. No automatic activation grants action authority.
 - Never run real owner review/withdrawal on a user's behalf without explicit
   authorization. Tests may use clearly labeled synthetic owner fixtures only.
 - Keep revision content immutable, review bound to exact digests, stale edits

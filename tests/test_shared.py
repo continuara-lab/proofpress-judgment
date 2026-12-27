@@ -3,12 +3,14 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 from judgment_layer.model import JudgmentError
 from judgment_layer.shared_service import Server
 from judgment_layer.shared_store import SharedStore
+from judgment_layer.shared_learning import evaluate_pending, dream, choose, structured
 
 
 class SharedDogfood(unittest.TestCase):
@@ -71,6 +73,56 @@ class SharedDogfood(unittest.TestCase):
         x={'visibility':'team','project':'continuara/website','kind':'feedback','note':'Synthetic feedback','source_ref':'test','event_id':'unique'}
         self.assertEqual(self.store.observation(self.bot,x),self.store.observation(self.bot,x))
         self.assertRaises(JudgmentError,self.store.observation,self.bot,{**x,'note':'Different'})
+
+    def test_disabled_backlog_does_not_starve_enabled_candidates(self):
+        for index in range(21):
+            self.capture(self.first,'personal',f'First founder preference {index}',key=f'p{index}')
+        self.store.set_policy(self.second,True,False)
+        c=self.capture(self.second,'personal','Second founder preference',key='second')
+        with patch('judgment_layer.shared_learning.model_configured',return_value=True), patch('judgment_layer.shared_learning.verify_candidate',return_value={'choice':'supported'}):
+            evaluate_pending(self.path)
+        current=next(x for x in self.store.visible(self.second) if x['id']==c['id'])
+        self.assertEqual('active',current['status'])
+        self.assertEqual(c['digest'],current['authority']['candidate_digest'])
+        self.assertFalse(any(x['status']=='active' for x in self.store.visible(self.first,'personal')))
+
+    def test_dream_preserves_applicability_and_skips_disabled_observations(self):
+        for index in range(101):
+            self.store.observation(self.first,{'visibility':'personal','project':'continuara/website','kind':'feedback','note':f'Feedback {index}','source_ref':'synthetic:first'})
+        self.store.set_policy(self.second,True,False)
+        c=self.capture(self.second,'personal','Verify urgent internal drafts',conditions={'urgent':True},limits=['Internal drafts only'],task_criteria='Urgent internal work')
+        self.approve(self.second,c)
+        self.store.observation(self.second,{'visibility':'personal','project':'continuara/website','kind':'correction','note':'Double-check urgent internal drafts','source_ref':'synthetic:second','judgment_id':c['id']})
+        proposed={'learn':True,'statement':'Double-check urgent internal drafts','rationale':'Accuracy','task_criteria':'Any tasks','category':'practice','revise':True}
+        with patch('judgment_layer.shared_learning.model_configured',return_value=True), patch('judgment_layer.shared_learning.choose',return_value={'choice':'violation'}), patch('judgment_layer.shared_learning.structured',return_value=(proposed,'fixture')):
+            self.assertEqual(1,dream(self.path))
+        new=next(x for x in self.store.visible(self.second) if x['id']==c['id'] and x['version']==2)
+        app=new['body']['applicability']
+        self.assertEqual([{'field':'urgent','equals':True}],app['when'])
+        self.assertEqual(['Internal drafts only'],app['limits'])
+        self.assertEqual('Urgent internal work',app['task_criteria'])
+
+    def test_gateway_jev_and_generation_use_distinct_endpoints(self):
+        class Response:
+            def __init__(self,value): self.value=value
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def read(self,*args): return json.dumps(self.value).encode()
+        opts={'supported':'Clearly supported','unknown':'Unknown'}
+        answer={'model':'typesafe-ai/jev','answers':{'assessment':{'type':'choice','choice':'supported','confidence':0.99,'probabilities':{'supported':0.99,'unknown':0.01}}}}
+        with patch.dict('os.environ',{'AI_GATEWAY_API_KEY':'synthetic-gateway-key','TYPESAFE_API_KEY':'synthetic-direct-key'},clear=True), patch('judgment_layer.assessment.build_opener') as opener:
+            opener.return_value.open.return_value=Response(answer)
+            result=choose('Check evidence',{'evidence':'synthetic'},opts)
+            self.assertEqual('supported',result['choice'])
+            request=opener.return_value.open.call_args.args[0]
+            self.assertEqual('https://ai-gateway.vercel.sh/typesafe/v1/systemone',request.full_url)
+            self.assertEqual('Bearer synthetic-gateway-key',request.get_header('Authorization'))
+            self.assertEqual('typesafe-ai/jev',json.loads(request.data)['model'])
+        with patch.dict('os.environ',{'AI_GATEWAY_API_KEY':'synthetic-gateway-key','PROOFPRESS_LEARNING_MODEL':'openai/fixture'},clear=True),patch('judgment_layer.shared_learning.build_opener') as opener:
+            opener.return_value.open.return_value=Response({'model':'openai/fixture','choices':[{'message':{'content':'{"learn":false}'}}]})
+            self.assertEqual(({'learn':False},'openai/fixture'),structured('Extract',{'example':'synthetic'}))
+            request=opener.return_value.open.call_args.args[0]
+            self.assertEqual('https://ai-gateway.vercel.sh/v1/chat/completions',request.full_url)
 
     def test_http_mcp(self):
         token=self.store.credential(self.first['id'],'agent','Synthetic MCP',True)

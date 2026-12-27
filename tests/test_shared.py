@@ -96,6 +96,37 @@ class SharedDogfood(unittest.TestCase):
         self.assertEqual([(specific['id'],specific['digest'])],compared)
         self.assertFalse(self.store.apply_evaluation(row,{'choice':'supported'},self.store.policy(self.first['id'],'personal'),compared))
 
+    def test_personal_auto_learning_checks_team_without_reading_other_private_guidance(self):
+        self.store.set_policy(self.first,True,True)
+        shared=self.capture(self.second,'team','Prefer a detailed explanation')
+        private=self.capture(self.second,'personal','Prefer private notes')
+        self.approve(self.second,shared)
+        self.approve(self.second,private)
+        candidate=self.capture(self.bot,'personal','Prefer a short explanation')
+        row=next(x for x in self.store.visible(self.first) if x['id']==candidate['id'])
+        compared=[(x['id'],x['digest']) for x in self.store.candidate_set(self.first,row)]
+        self.assertEqual([(shared['id'],shared['digest'])],compared)
+        self.assertFalse(self.store.apply_evaluation(row,{'choice':'supported'},self.store.policy(self.first['id'],'personal'),compared))
+
+    def test_transient_failure_retries_only_after_backoff(self):
+        self.store.set_policy(self.first,True,False)
+        candidate=self.capture(self.bot,'personal','Use sentence case')
+        failed={'choice':'unknown','reason':'semantic_provider_failed'}
+        with patch('judgment_layer.shared_learning.model_configured',return_value=True), patch('judgment_layer.shared_learning.verify_candidate',side_effect=[failed,{'choice':'supported'}]) as verify:
+            with patch('judgment_layer.shared_learning.now',return_value='2026-01-01T00:00:00Z'):
+                evaluate_pending(self.path)
+            row=next(x for x in self.store.visible(self.first) if x['id']==candidate['id'])
+            self.assertEqual(('pending',1,'2026-01-01T00:02:00Z'),
+                             (row['status'],row['evaluation']['retry_attempt'],row['evaluation']['retry_after']))
+            with patch('judgment_layer.shared_learning.now',return_value='2026-01-01T00:01:59Z'):
+                evaluate_pending(self.path)
+            self.assertEqual(1,verify.call_count)
+            with patch('judgment_layer.shared_learning.now',return_value='2026-01-01T00:02:00Z'):
+                evaluate_pending(self.path)
+            self.assertEqual(2,verify.call_count)
+        row=next(x for x in self.store.visible(self.first) if x['id']==candidate['id'])
+        self.assertEqual('active',row['status'])
+
     def test_revision_of_active_base_continues_after_rejection(self):
         original=self.capture(self.first,'personal','Use sentence case')
         self.approve(self.first,original)

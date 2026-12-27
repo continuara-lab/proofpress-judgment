@@ -1,11 +1,12 @@
 """Bounded model assistance for matching, admission and daily qualitative learning."""
+from datetime import timedelta
 import json
 import os
 import threading
 from urllib.request import Request, build_opener
 
 from .assessment import NoRedirect, assess
-from .model import JudgmentError, canonical, digest, now
+from .model import JudgmentError, canonical, digest, instant, now
 from .shared_store import SharedStore
 
 
@@ -66,12 +67,15 @@ def evaluate_pending(path):
     store=SharedStore(path)
     try:
         rows=store.db.execute("""SELECT revisions.* FROM revisions JOIN users ON users.id=revisions.user_id
-            WHERE status='pending' AND evaluation IS NULL
+            WHERE status='pending' AND (evaluation IS NULL OR (
+                json_extract(evaluation, '$.reason')='semantic_provider_failed'
+                AND COALESCE(json_extract(evaluation, '$.retry_after'), '')<=?))
             AND NOT EXISTS (SELECT 1 FROM revisions AS newer
                 WHERE newer.id=revisions.id AND newer.version>revisions.version)
             AND ((visibility='personal' AND users.personal_auto=1)
             OR (visibility='team' AND EXISTS (SELECT 1 FROM settings WHERE key='team_auto' AND value='1')))
-            ORDER BY revisions.created LIMIT 20""").fetchall()
+            ORDER BY COALESCE(json_extract(evaluation, '$.retry_after'), revisions.created),
+            revisions.created LIMIT 20""",(now(),)).fetchall()
         for raw in rows:
             row=store.unpack(raw); policy=store.policy(row['user_id'],row['visibility'])
             if not policy['enabled'] or not model_configured():
@@ -80,6 +84,11 @@ def evaluate_pending(path):
             active=store.candidate_set(actor,row)
             compared=[(x['id'],x['digest']) for x in active]
             evaluation=verify_candidate(row,active)
+            if evaluation.get('reason') == 'semantic_provider_failed':
+                attempts = (row['evaluation'] or {}).get('retry_attempt', 0) + 1
+                delay = min(3600, 120 * 2 ** min(attempts - 1, 5))
+                retry_after = (instant(now()) + timedelta(seconds=delay)).isoformat().replace('+00:00', 'Z')
+                evaluation = {**evaluation, 'retry_attempt': attempts, 'retry_after': retry_after}
             store.apply_evaluation(row,evaluation,policy,compared)
     finally:
         store.close()

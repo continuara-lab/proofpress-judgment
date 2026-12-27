@@ -320,8 +320,9 @@ class SharedStore:
         return {'id':body['id'],'version':body['version'],'status':'pending','digest':digest(body)}
 
     def candidate_set(self, actor, row):
-        # Compare potentially overlapping records; never inspect another user's private judgments.
-        return [x for x in self.visible(actor, row['visibility'], active=True, project=row['project'] or None)
+        # Personal advice can be used alongside team advice. Team admission only
+        # considers team records, and visible() still isolates other users' personal records.
+        return [x for x in self.visible(actor, active=True, project=row['project'] or None)
                 if x['id'] != row['id'] and (row['visibility']=='personal' or x['visibility']=='team')]
 
     def apply_evaluation(self, row, model_result, policy, compared):
@@ -329,6 +330,8 @@ class SharedStore:
             current = self.db.execute('SELECT * FROM revisions WHERE id=? AND version=?',(row['id'],row['version'])).fetchone()
             head = self.db.execute('SELECT max(version) FROM revisions WHERE id=?', (row['id'],)).fetchone()[0]
             if not current or current['status'] != 'pending' or current['digest'] != row['digest'] or head != row['version']:
+                return False
+            if (json.loads(current['evaluation']) if current['evaluation'] else None) != row['evaluation']:
                 return False
             actor = {'id':row['user_id'],'team':True,'label':'Learning worker','kind':'system'}
             active = self.candidate_set(actor, row)

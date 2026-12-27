@@ -16,6 +16,19 @@ Open the service URL, choose **Set up account or join**, and enter the setup cod
 
 ## Connect Codex and Claude Code
 
+### MCP-first dogfood
+
+One connection profile can supply both native hosts without copying its token into their configuration. After connecting the CLI to the account, run:
+
+```sh
+codex mcp add proofpress -- proofpress shared mcp
+claude mcp add --scope user --transport stdio proofpress -- proofpress shared mcp
+```
+
+The stdio adapter forwards MCP calls to the connected service. Existing user-level hooks still provide guidance at task boundaries. For a remote MCP host, use `https://proofpress-judgment.onrender.com/mcp`. Hosts accepting a bearer header can use a distinct personal connection token from the workspace. The restricted OAuth connector supports ChatGPT's hosted callbacks and local loopback public clients, with account sign-in, explicit consent and PKCE. It grants personal scope for 30 days; revoke it from Connections or reconnect when it expires.
+
+The local plugin source is `plugins/proofpress`, containing compatible manifests, remote MCP configuration and a shared skill for engineering, business and design tasks. Remote hosts require the updated service to be deployed. Custom ChatGPT apps must be registered with the account before attaching a plugin to their registered server. Native host-specific hook trust still applies. MCP tool calls should send a short non-sensitive task description; applicability matching works independently of automatic learning.
+
 Create an agent connection token in the dashboard. Only check team access if that agent is used for shared work. Enter the token when prompted:
 
 ```sh

@@ -408,7 +408,7 @@ class SharedStore:
             if reason:
                 skipped.append({'id':row['id'],'reason':reason}); continue
             if record['applicability'].get('task_criteria'):
-                if not task or not self.policy(row['user_id'],row['visibility'])['enabled']:
+                if not task:
                     skipped.append({'id':row['id'],'reason':'semantic_context_unavailable'}); continue
                 result = semantic_match(record, task)
                 if result.get('choice')!='apply':

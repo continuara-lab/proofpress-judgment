@@ -19,10 +19,11 @@ Issues = "https://github.com/continuara-lab/proofpress-judgment/issues"
 
 [project.scripts]
 proofpress = "judgment_layer.cli:main"
+proofpress-shared-server = "judgment_layer.shared_service:main"
 judgment = "judgment_layer.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-judgment_layer = ["*.json", "skill/*.md", "skill/references/*.md", "skill/references/*.json"]
+judgment_layer = ["*.json", "*.html", "skill/*.md", "skill/references/*.md", "skill/references/*.json"]

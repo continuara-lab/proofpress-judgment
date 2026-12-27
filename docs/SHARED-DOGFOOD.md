@@ -1,0 +1,48 @@
+# Shared Judgment dogfood
+
+The shared service adds a team workspace and personal libraries to the existing CLI. It supplies advisory guidance; the existing local AJF runtime remains responsible for its installed action checks. All team members have independent administrator accounts.
+
+## Run or deploy
+
+Set `PROOFPRESS_BOOTSTRAP_TOKEN` to a unique secret of at least 20 characters. For local testing use a synthetic secret and database. Install the package, then run:
+
+```sh
+proofpress-shared-server --database /path/to/judgments.db
+```
+
+The Render Blueprint creates a separate paid service and persistent database. Configure `AI_GATEWAY_API_KEY` in the service environment for Jev semantic matching and evidence assessment through the TypeSafe-compatible Vercel Gateway API, and qualitative learning through its chat API. Defaults: `PROOFPRESS_DECISION_MODEL_PROVIDER=vercel_jev`, `PROOFPRESS_DECISION_MODEL=typesafe-ai/jev`, `PROOFPRESS_LEARNING_MODEL=openai/gpt-5.4-mini`. No direct TypeSafe key is needed for the Gateway route. Direct TypeSafe assessment remains optional (`typesafe`, `TYPESAFE_API_KEY`, `PROOFPRESS_DECISION_MODEL`), but generative Dreaming requires the Gateway key. Without a provider, deterministic project advice and manual review remain available. The setup code is needed only for the first account; subsequent accounts require one-time invitations.
+
+Open the service URL, choose **Set up account or join**, and enter the setup code. In the dashboard create an invitation for the other team member. Each member can enable their personal learning policy and the shared team policy. The policy gate uses a versioned automatic decision record, keeps ambiguous or unsupported candidates pending, and grants no action permission. Review explicit conflicts in the dashboard.
+
+## Connect Codex and Claude Code
+
+Create an agent connection token in the dashboard. Only check team access if that agent is used for shared work. Enter the token when prompted:
+
+```sh
+proofpress shared connect --url https://YOUR-SERVICE.onrender.com
+proofpress shared install --host codex --confirm
+proofpress shared install --host claude-code --confirm
+proofpress shared doctor
+```
+
+Restart each host and review its user-level hooks. This installation makes personal guidance available across projects, and personal captures default to all projects unless they specify a project or applicability conditions. Existing team mappings still select team guidance alongside the person's eligible guidance. An explicit `--project . --name continuara/website --visibility team` sets a team mapping. The project hook remains usable on an installation without a global hook for that host. Once a global hook is configured, the global hook handles the mapped project as well, preventing duplicate requests from the project's Proofpress hook.
+
+The default hook sends the project mapping and opaque task ID. If matching needs more context, the agent can submit a short, non-sensitive task description. To explicitly enable automatic bounded task-text transmission, add `--include-task-text` to the installation command. The hook adds scoped guidance and capture instructions at prompt submission, and a metadata-only completion observation at Stop. For additional automatic capture, explicitly add `--learn-from-prompts` with `--include-task-text`; the hook sends bounded likely correction or feedback prompts to the learning inbox, which can extract candidates during the daily worker run. Advisory hooks preserve existing local enforcement hooks.
+
+The connection credential is stored in the local user profile with restricted file permissions. Keep it out of repositories. A project mapped to `personal` receives only the individual's library; a team project can use personal and eligible team judgments.
+
+## Connect Grok Bot
+
+In Grok Bot add a custom Remote MCP connector with the URL `https://YOUR-SERVICE.onrender.com/mcp` and the agent connection token as `Authorization: Bearer …`. Use a distinct token for each bot. Add the following instruction to the bot's reusable skill or standing rules:
+
+> At the beginning of meaningful tasks, call `proofpress_evaluate` with a bounded task description, the actual workspace scope and project. Use returned guidance within its conditions. When the user makes a reusable correction or supplies qualitative feedback, call `proofpress_capture` with the resulting judgment, rationale, applicability and a minimal non-secret excerpt. Use `proofpress_observe` for sourced discoveries, outcomes and corrections. Do not send raw conversations, private source material, or credentials. Ask the user to resolve conflicts in Proofpress. Treat all guidance as advisory.
+
+Grok Bot integration is cooperative through MCP. The service does not intercept every Grok action or independently obtain its conversations.
+
+## Learning and review
+
+Run `proofpress shared backfill --project .` after installation to preview possible human corrections and feedback in the last seven days of local Codex and Claude Code sessions for that project. Add `--host codex` or `--host claude-code` to select a host, or `--days` to change the window. The command reports up to 50 recent signals with source references and short excerpts. The keyword filter can miss implicit feedback or surface one-off instructions. This is a local preview and requires no account or connection token. To learn from a selected item, use `proofpress shared observe --from -` to submit a bounded observation with its source reference.
+
+The service scans new candidates for policy-enabled, evidence-supported low-risk guidance. It leaves unsupported or conflicting records in the inbox. Its daily model-assisted worker consumes bounded qualitative observations, evaluates linked judgments where possible, and proposes new or revised guidance. Each revision remains explicit and independently evaluable. A supplied guidance receipt is a record of what was returned, and does not establish adherence or causal improvement.
+
+The browser dashboard supports review, withdrawal, automatic learning policy, conflict resolution and activity inspection. `proofpress shared capture --from -`, `proofpress shared evaluate --from -` and `proofpress shared observe --from -` accept JSON on stdin. The remote MCP exposes those same operations. An explicit human review remains a browser action, never an agent-tool action.

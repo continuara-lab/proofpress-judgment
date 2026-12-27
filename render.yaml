@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: proofpress-judgment
+    runtime: python
+    plan: starter
+    region: oregon
+    branch: main
+    buildCommand: pip install .
+    startCommand: proofpress-shared-server --host 0.0.0.0
+    healthCheckPath: /readyz
+    autoDeployTrigger: off
+    disk:
+      name: judgment-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PROOFPRESS_SHARED_DATABASE
+        value: /var/data/judgments.db
+      - key: PROOFPRESS_BOOTSTRAP_TOKEN
+        generateValue: true
+      - key: AI_GATEWAY_API_KEY
+        sync: false
+      - key: PROOFPRESS_DECISION_MODEL_PROVIDER
+        value: vercel_jev
+      - key: PROOFPRESS_DECISION_MODEL
+        value: typesafe-ai/jev
+      - key: PROOFPRESS_LEARNING_MODEL
+        value: openai/gpt-5.4-mini

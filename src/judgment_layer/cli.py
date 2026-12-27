@@ -30,6 +30,7 @@ def parser():
     p.add_argument("--env-file", help="Explicit local BYOK environment file; never loaded automatically")
     p.add_argument("--workspace", default=".judgment", help="Store directory; default .judgment in current directory")
     sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("shared", help="Connect to a personal/team judgment service")
     s = sub.add_parser("setup", help="Connect agent skills to a manual-only workspace in this project")
     group = s.add_mutually_exclusive_group(required=True)
     group.add_argument("--all", action="store_true", help="Prepare skill entry points for all listed agents")
@@ -502,6 +503,10 @@ def run(args):
 
 
 def main(argv=None):
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == 'shared':
+        from .shared_client import main as shared_main
+        return shared_main(arguments[1:])
     argv = list(sys.argv[1:] if argv is None else argv)
     # Accept the old subcommand without advertising another product vocabulary.
     command_index = 2 if argv[:1] == ["--workspace"] else 1 if argv and argv[0].startswith("--workspace=") else 0

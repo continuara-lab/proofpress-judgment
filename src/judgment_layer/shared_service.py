@@ -172,8 +172,9 @@ class Handler(BaseHTTPRequestHandler):
             value=self.json_body()
             if path=='/mcp':
                 actor=self.actor(store,'agent')
-                if not actor and (not isinstance(value,dict) or value.get('method') not in {
-                    'initialize','tools/list','ping','notifications/initialized'}):
+                # Discovery contains no personal data. Authenticate at the only dispatch
+                # entry point so optional discovery probes can negotiate without a token.
+                if not actor and isinstance(value,dict) and value.get('method')=='tools/call':
                     base=shared_oauth.origin(self.server)
                     return self.respond(401,{'error':'Authentication required'},headers={
                         'WWW-Authenticate':'Bearer resource_metadata="'+base+'/.well-known/oauth-protected-resource/mcp"'})
@@ -229,6 +230,9 @@ class Handler(BaseHTTPRequestHandler):
             result={'protocolVersion':version,'capabilities':{'tools':{}},'serverInfo':{'name':'Proofpress Judgment','version':'0.1.0'},
                     'instructions':'Before any meaningful engineering, business or design task call proofpress_evaluate with a short non-sensitive task description. Personal guidance is the default across projects. Apply returned judgments within their limits, and check the finished work against them. Use proofpress_capture or proofpress_observe for meaningful corrections and sourced outcomes. Only send bounded non-secret evidence. The shared library supplies advisory guidance.'}
         elif method=='ping': result={}
+        elif method=='resources/list': result={'resources':[]}
+        elif method=='resources/templates/list': result={'resourceTemplates':[]}
+        elif method=='prompts/list': result={'prompts':[]}
         elif method=='tools/list':
             result={'tools':[{'name':n,'description':a[0],'inputSchema':{'type':'object','properties':a[1],'required':a[2],'additionalProperties':False},
                               'securitySchemes':[{'type':'oauth2','scopes':['personal']}]} for n,a in TOOL_SCHEMAS.items()]}

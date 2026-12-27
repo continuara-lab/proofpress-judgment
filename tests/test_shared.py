@@ -16,6 +16,39 @@ from judgment_layer.shared_learning import evaluate_pending, dream, choose, stru
 
 
 class SharedClientScope(unittest.TestCase):
+
+    def test_backfill_keeps_distinct_direct_reusable_judgments(self):
+        from datetime import datetime, timedelta, timezone
+
+        latest = datetime.now(timezone.utc)
+        def message(ref, content, age, role='user'):
+            return {'role': role, 'text': content, 'source_ref': ref,
+                    'timestamp': (latest - timedelta(hours=age)).isoformat()}
+
+        codex = [
+            message('older', 'Always report the deployed commit. Next time, include the test status.', 3),
+            message('transcript', 'user: A replayed task.\nassistant: Always publish retries.', 2),
+            message('one-off', 'Please publish this page today instead.', 2),
+            message('assistant', 'Always publish retries.', 2, role='assistant'),
+        ]
+        claude = [
+            message('newer', 'ALWAYS report the deployed commit', 1),
+            message('private', 'Always include the [REDACTED] value.', 1),
+        ]
+        mapping = {'codex': codex, 'claude-code': claude}
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('judgment_layer.history.scan', side_effect=lambda *a, agent: {
+                    'sessions': [{'path': agent}], 'skipped': 0}), \
+                patch('judgment_layer.history.read_source', side_effect=lambda host, *a, **k: {
+                    'messages': mapping[host]}):
+            args = shared_client.parser().parse_args(['backfill', '--project', tmp])
+            result = shared_client.backfill(args)
+
+        self.assertEqual(2, result['signals_found'])
+        self.assertEqual(1, result['duplicates_removed'])
+        self.assertEqual(['newer', 'older'], [row['source_ref'] for row in result['signals']])
+        self.assertEqual([2, 1], [row['source_count'] for row in result['signals']])
+
     def test_claude_condenses_applicable_guidance_without_changing_codex(self):
         config={'url':'http://localhost','token':'fixture','global_hooks':{'codex':{},'claude-code':{}}}
         payload={'cwd':str(Path.cwd()),'session_id':'fixture','hook_event_name':'UserPromptSubmit'}
@@ -202,6 +235,12 @@ class SharedDogfood(unittest.TestCase):
         rpc={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'proofpress_evaluate','arguments':{}}}
         try:
             with patch.dict('os.environ',{'PROOFPRESS_PUBLIC_URL':'','RENDER_EXTERNAL_URL':''}):
+                for method, key in (('resources/list','resources'),('resources/templates/list','resourceTemplates'),
+                                    ('prompts/list','prompts')):
+                    with post('/mcp',{'jsonrpc':'2.0','id':1,'method':method}) as response:
+                        self.assertEqual({key:[]},json.load(response)['result'])
+                with post('/mcp',{'jsonrpc':'2.0','id':1,'method':'resources/read','params':{'uri':'unknown'}}) as response:
+                    self.assertEqual(-32601,json.load(response)['error']['code'])
                 with self.assertRaises(HTTPError) as failure: post('/mcp',rpc)
                 self.assertEqual(401,failure.exception.code)
                 self.assertIn('oauth-protected-resource',failure.exception.headers['WWW-Authenticate'])

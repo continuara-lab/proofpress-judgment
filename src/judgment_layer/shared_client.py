@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import sys
+import unicodedata
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener
@@ -153,6 +154,27 @@ def feedback_prompt(task):
     return FEEDBACK_PATTERN.search(task) is not None
 
 
+REUSABLE_FEEDBACK = re.compile(
+    r'^(?:please\s+)?(?:in the future\b|going forward\b|from now on\b|next time\b|'
+    r'i prefer\b|always\b|never\b|by default\b|以后|今后|往后|下次|默认|我更喜欢|我一贯)',
+    re.IGNORECASE,
+)
+TRANSCRIPT_ROLE = re.compile(r'^\s*(?:user|assistant|developer|system):', re.IGNORECASE | re.MULTILINE)
+
+
+def backfill_statements(raw):
+    # An exported or quoted conversation is not a direct preference from this turn.
+    if raw.lstrip().startswith(('<', '# AGENTS.md instructions')) or '[REDACTED]' in raw or '```' in raw:
+        return
+    if TRANSCRIPT_ROLE.search(raw):
+        return
+    for clause in re.split(r'[。！？\n]+|[.!?]\s+', raw):
+        statement = ' '.join(clause.split()).strip()
+        if 12 <= len(statement) <= 320 and REUSABLE_FEEDBACK.match(statement):
+            if not re.search(r'https?://|\b(?:token|password|secret|api key)\b|密码|密钥', statement, re.IGNORECASE):
+                yield statement
+
+
 def backfill(args):
     from .history import MAX_SESSION_BYTES, read_source, scan
 
@@ -166,6 +188,7 @@ def backfill(args):
     history_by_host = {host: scan(args.root, project, args.days, agent=host) for host in hosts}
     cutoff = latest - timedelta(days=args.days)
     feedback = {}
+    sources = set()
     sessions = {}
     for host, found in history_by_host.items():
         sessions[host] = {'found': len(found['sessions']), 'skipped': found['skipped']}
@@ -178,25 +201,31 @@ def backfill(args):
             for message in batch['messages']:
                 if message['role'] != 'user':
                     continue
-                content = ' '.join(message['text'].split())
-                marker = FEEDBACK_PATTERN.search(content)
-                if content.startswith('<') or '[REDACTED]' in content or not marker:
-                    continue
                 try:
                     timestamp = instant(message['timestamp'])
                 except JudgmentError:
                     continue
                 if cutoff <= timestamp <= latest:
                     ref = message['source_ref']
-                    start = max(0, marker.start() - 80)
-                    excerpt = content[start:start + 320]
-                    feedback.setdefault(ref, {'host': host, 'source_ref': ref,
-                                              'timestamp': timestamp.astimezone(timezone.utc).isoformat(),
-                                              'excerpt': excerpt})
+                    timestamp = timestamp.astimezone(timezone.utc)
+                    for statement in backfill_statements(message['text']):
+                        key = unicodedata.normalize('NFKC', statement).casefold().rstrip(' .。!?！？')
+                        if (ref, key) in sources:
+                            continue
+                        sources.add((ref, key))
+                        candidate = feedback.get(key)
+                        count = candidate['source_count'] + 1 if candidate else 1
+                        if not candidate or timestamp > instant(candidate['timestamp']):
+                            feedback[key] = candidate = {
+                                'host': host, 'source_ref': ref, 'timestamp': timestamp.isoformat(),
+                                'excerpt': statement, 'statement': statement,
+                            }
+                        candidate['source_count'] = count
     signals = nlargest(50, feedback.values(), key=lambda signal: signal['timestamp'])
     return {'project': str(project), 'days': args.days, 'sessions': sessions,
-            'signals_found': len(feedback), 'signals': signals, 'truncated': len(feedback) > len(signals),
-            'boundary': 'Local preview of possible human feedback. No history is imported, sent, or admitted.'}
+            'signals_found': len(feedback), 'signals': signals, 'duplicates_removed': len(sources) - len(feedback),
+            'truncated': len(feedback) > len(signals),
+            'boundary': 'Local preview of distinct reusable judgment candidates. No source history is sent or admitted.'}
 
 
 
@@ -288,7 +317,7 @@ def parser():
     s.add_argument('--include-task-text',action='store_true',help='Opt in to sending a bounded, credential-screened current task description for semantic matching')
     s.add_argument('--learn-from-prompts',action='store_true',help='Opt in to recording bounded likely correction and feedback prompts for daily learning')
     s.add_argument('--confirm',action='store_true')
-    s=sub.add_parser('backfill',help='Preview recent human feedback in local project history')
+    s=sub.add_parser('backfill',help='Preview distinct reusable judgment candidates in local project history')
     s.add_argument('--project',default='.')
     s.add_argument('--host',choices=['codex','claude-code'],help='Select one host; defaults to both')
     s.add_argument('--days',type=int,default=7)

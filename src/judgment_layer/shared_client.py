@@ -53,37 +53,54 @@ def request(config, operation, value=None):
         raise JudgmentError('Shared Proofpress service unavailable') from None
 
 
-def connected_project(config, cwd):
+def connected_project(config, cwd, host=None):
     root=Path(cwd).resolve()
     matches=[(path,entry) for path,entry in config.get('projects',{}).items() if root.is_relative_to(Path(path))]
-    if not matches: return {'visibility':'personal','project':'','include_task_text':False}
+    if not matches:
+        defaults = config.get('global_hooks',{}).get(host,{})
+        return {'visibility':'personal','project':'','include_task_text':False, **defaults}
     return max(matches,key=lambda item:len(item[0]))[1]
 
 
 def install(args):
-    config=profile(); root=Path(args.project).resolve()
-    if not root.is_dir(): raise JudgmentError('Project must exist')
-    name=project_name(args.name or root.name)
+    config = profile()
+    user_scope = args.user_scope or (args.project is None and not args.name and args.visibility=='personal')
     if args.learn_from_prompts and not args.include_task_text:
         raise JudgmentError('--learn-from-prompts requires --include-task-text')
-    entry={'visibility':args.visibility,'project':name,'include_task_text':args.include_task_text,'learn_from_prompts':args.learn_from_prompts}
-    if args.visibility=='team' and not request(config,'profile').get('team'):
-        raise JudgmentError('Create an agent connection token with team access')
-    path=root/('.codex/hooks.json' if args.host=='codex' else '.claude/settings.local.json')
-    check_path(path,root)
+    options = {'include_task_text':args.include_task_text,'learn_from_prompts':args.learn_from_prompts}
+    command_args = [sys.executable,'-m','judgment_layer.shared_client','hook','--host',args.host]
+    if user_scope:
+        if args.name or args.visibility=='team':
+            raise JudgmentError('Global hooks use personal guidance by default; configure team scope per project')
+        codex = args.host=='codex'
+        host_directory = (os.getenv('CODEX_HOME') or '~/.codex') if codex else (os.getenv('CLAUDE_CONFIG_DIR') or '~/.claude')
+        directory = Path(host_directory).expanduser().resolve()
+        path = directory / ('hooks.json' if codex else 'settings.json')
+        check_path(path,directory)
+        config.setdefault('global_hooks',{})[args.host] = options
+        entry = {'visibility':'personal','project':'',**options}
+    else:
+        root = Path(args.project or '.').resolve()
+        if not root.is_dir(): raise JudgmentError('Project must exist')
+        if args.visibility=='team' and not request(config,'profile').get('team'):
+            raise JudgmentError('Create an agent connection token with team access')
+        entry = {'visibility':args.visibility,'project':project_name(args.name or root.name),**options}
+        config.setdefault('projects',{})[str(root)] = entry
+        path = root/('.codex/hooks.json' if args.host=='codex' else '.claude/settings.local.json')
+        check_path(path,root)
+        command_args.extend(['--project',str(root)])
     raw=json.loads(path.read_text()) if path.exists() else {}
     if not isinstance(raw,dict) or not isinstance(raw.get('hooks',{}),dict): raise JudgmentError('Unsupported hook settings')
-    command=shlex.join([sys.executable,'-m','judgment_layer.shared_client','hook','--host',args.host,'--project',str(root)])
+    command=shlex.join(command_args)
     handler={'hooks':[{'type':'command','command':command,'timeout':30}]}
     for name in ('UserPromptSubmit','Stop'):
         hooks=raw.setdefault('hooks',{}).setdefault(name,[])
         if not isinstance(hooks,list): raise JudgmentError('Unsupported hook list')
         if handler not in hooks: hooks.append(handler)
     if args.confirm:
-        config.setdefault('projects',{})[str(root)]=entry
-        atomic_json(profile_path(),config)
         atomic_json(path,raw)
-    return {'configured':args.confirm,'path':str(path),'project':entry,'host':args.host,
+        atomic_json(profile_path(),config)
+    return {'configured':args.confirm,'scope':'user' if user_scope else 'project','path':str(path),'project':entry,'host':args.host,
             'boundary':'Advisory task guidance and cooperative evidence capture. Trust the new hook in the agent before use.'}
 
 
@@ -161,10 +178,14 @@ def backfill(args):
 
 def hook(args):
     try:
-        value=json.load(sys.stdin); config=profile(); root=Path(args.project).resolve()
-        cwd=Path(value.get('cwd','')).resolve()
-        if not cwd.is_relative_to(root): return {}
-        entry=connected_project(config,cwd); kind=value.get('hook_event_name','')
+        value=json.load(sys.stdin); config=profile()
+        user_scope = args.project is None
+        user_hook_installed = args.host in config.get('global_hooks',{})
+        if user_scope != user_hook_installed: return {}
+        cwd=Path(value.get('cwd') or '')
+        if not cwd.is_absolute(): return {}
+        if not user_scope and not cwd.resolve().is_relative_to(Path(args.project).resolve()): return {}
+        entry=connected_project(config,cwd,host=args.host); kind=value.get('hook_event_name','')
         if kind=='UserPromptSubmit':
             task=''
             if entry.get('include_task_text'):
@@ -181,18 +202,29 @@ def hook(args):
                     pass
             guidance={'judgments':result['guidance'],'conflicts':result['conflicts'],'receipt':result['receipt_id'],
                       'review_ui':config['url'],'scope':entry['visibility'],'project':entry['project'],'task_id':result['task_id']}
+            capture_scope = ("Default reusable personal feedback to visibility=personal and project=\"\" so it applies across projects. "
+                             "Use a narrower project or condition when supported by the feedback. Capture team guidance only for an explicitly mapped team project and reusable team feedback. "
+                             if user_scope else "Use this task's scope and project; keep personal feedback private unless clearly team-relevant. ")
+            capture_trigger = ("When the user asks Proofpress to remember a judgment or correction, "
+                               if user_scope and not entry.get('learn_from_prompts') else
+                               "When you receive explicit reusable user corrections, design preferences or qualitative feedback, ")
             instructions=("Proofpress shared guidance is advisory. Use only the supplied judgments within their limits. "
-                          "When you receive explicit reusable user corrections, design preferences or qualitative feedback, "
+                          + capture_trigger +
                           "record a bounded candidate with `proofpress shared capture --from -` (JSON stdin: visibility, project, statement, rationale, "
                           "task_criteria, decision_key, source_ref, source_excerpt, category). "
-                          "Use this task's scope and project; do not share personal feedback with the team unless clearly team-relevant. "
-                          "Use `proofpress shared observe --from -` for sourced outcomes, corrections or discoveries (visibility, project, kind, note, source_ref, task_id, judgment_id when known). "
+                          + capture_scope +
+                          "When the user asks to record sourced outcomes, corrections or discoveries, use `proofpress shared observe --from -` "
+                          "(visibility, project, kind, note, source_ref, task_id, judgment_id when known). "
                           "Do not include raw transcripts, credentials, or private source material. If guidance conflicts, ask the human via the review UI; do not claim authorization.")
+            if user_scope and not task and any(item.get('reason')=='semantic_context_unavailable' for item in result.get('skipped',[])):
+                instructions += (" Some judgments need a task description. If the task can be described with a short, non-sensitive task type, "
+                                 "call `proofpress shared evaluate --from -` once with that description as `task` and reuse the supplied scope as `visibility`, "
+                                 "project and task_id. Exclude private prompts, customer data and source text.")
             return {'hookSpecificOutput':{'hookEventName':kind,'additionalContext':instructions+'\n'+json.dumps(guidance,ensure_ascii=False)}}
         if kind=='Stop':
+            tid=task_id(value,args.host)
             request(config,'observe',{'visibility':entry['visibility'],'project':entry['project'],'kind':'task.completed',
-                                     'source_ref':args.host+':'+str(value.get('session_id','unknown')),
-                                     'task_id':task_id(value,args.host),'event_id':task_id(value,args.host)+':completed'})
+                                     'source_ref':args.host+':'+tid,'task_id':tid,'event_id':tid+':completed'})
         return {}
     except Exception:
         # Missing shared guidance never impersonates a local action gate or blocks ordinary work.
@@ -202,8 +234,11 @@ def hook(args):
 def parser():
     p=argparse.ArgumentParser(prog='proofpress shared',description=__doc__); sub=p.add_subparsers(dest='command',required=True)
     s=sub.add_parser('connect',help='Store a scoped agent connection token locally'); s.add_argument('--url',required=True)
-    s=sub.add_parser('install',help='Register project-local advisory lifecycle hooks')
-    s.add_argument('--host',choices=['codex','claude-code'],required=True); s.add_argument('--project',default='.')
+    s=sub.add_parser('install',help='Register user-level or project-local advisory lifecycle hooks')
+    s.add_argument('--host',choices=['codex','claude-code'],required=True)
+    scope=s.add_mutually_exclusive_group()
+    scope.add_argument('--project',help='Limit installation to this directory')
+    scope.add_argument('--global',dest='user_scope',action='store_true',help='Use personal guidance across all projects (default)')
     s.add_argument('--name'); s.add_argument('--visibility',choices=['personal','team'],default='personal')
     s.add_argument('--include-task-text',action='store_true',help='Opt in to sending a bounded, credential-screened current task description for semantic matching')
     s.add_argument('--learn-from-prompts',action='store_true',help='Opt in to recording bounded likely correction and feedback prompts for daily learning')
@@ -216,7 +251,7 @@ def parser():
     for name in ['evaluate','capture','observe']:
         s=sub.add_parser(name); s.add_argument('--from',dest='source',required=True,help='JSON file or - for stdin')
     sub.add_parser('doctor')
-    s=sub.add_parser('hook',help=argparse.SUPPRESS); s.add_argument('--host',required=True);s.add_argument('--project',required=True)
+    s=sub.add_parser('hook',help=argparse.SUPPRESS); s.add_argument('--host',required=True);s.add_argument('--project')
     return p
 
 
@@ -225,20 +260,24 @@ def main(argv=None):
     try:
         if args.command=='connect':
             token=os.getenv('PROOFPRESS_SHARED_AGENT_TOKEN') or getpass.getpass('Agent connection token: ')
-            config={'url':endpoint(args.url),'token':token,'projects':{}}
             old=profile_path()
-            if old.exists(): config['projects']=profile().get('projects',{})
+            config={**(profile() if old.exists() else {}),'url':endpoint(args.url),'token':token}
             info=request(config,'profile'); atomic_json(old,config)
             result={'connected':True,'name':info['name'],'team':info['team'],'url':config['url']}
         elif args.command=='install': result=install(args)
         elif args.command=='backfill': result=backfill(args)
         elif args.command=='hook': result=hook(args)
         elif args.command=='doctor':
-            config=profile(); result={'connected':request(config,'profile'),'url':config['url'],'projects':config.get('projects',{})}
+            config=profile(); result={'connected':request(config,'profile'),'url':config['url'],
+                                      'global_hooks':sorted(config.get('global_hooks',{})), 'projects':config.get('projects',{})}
         else:
             config=profile(); value=json.loads(sys.stdin.read() if args.source=='-' else Path(args.source).read_text())
             entry=connected_project(config,Path.cwd())
-            for key in ('visibility','project'): value.setdefault(key,entry[key])
+            if args.command=='capture' and config.get('global_hooks'):
+                visibility=value.setdefault('visibility','personal')
+                value.setdefault('project',entry['project'] if visibility=='team' else '')
+            else:
+                for key in ('visibility','project'): value.setdefault(key,entry[key])
             result=request(config,args.command,value)
         print(json.dumps(result,ensure_ascii=False,indent=2)); return 0
     except (JudgmentError,OSError,ValueError) as exc:

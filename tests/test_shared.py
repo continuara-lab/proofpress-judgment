@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 from pathlib import Path
 import tempfile
 import threading
@@ -8,9 +9,61 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 from judgment_layer.model import JudgmentError
+from judgment_layer import shared_client
 from judgment_layer.shared_service import Server
 from judgment_layer.shared_store import SharedStore
 from judgment_layer.shared_learning import evaluate_pending, dream, choose, structured
+
+
+class SharedClientScope(unittest.TestCase):
+    def test_global_hooks_cover_non_repo_tasks_and_keep_existing_team_mapping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            profile = root/'profile.json'
+            site = root/'site'
+            site.mkdir()
+            claude_home = root/'claude'
+            claude_home.mkdir()
+            preserved = {'language':'Chinese'}
+            (claude_home/'settings.json').write_text(json.dumps(preserved))
+            profile.write_text(json.dumps({'url':'http://localhost','token':'fixture','projects':{
+                str(site):{'visibility':'team','project':'continuara/website','include_task_text':False}}}))
+            env = {'PROOFPRESS_SHARED_PROFILE':str(profile),'CODEX_HOME':str(root/'codex'),
+                   'CLAUDE_CONFIG_DIR':str(claude_home)}
+            with patch.dict('os.environ',env), patch('judgment_layer.shared_client.request') as request:
+                request.return_value={'guidance':[],'conflicts':[],'receipt_id':'fixture','task_id':'fixture'}
+                parser=shared_client.parser()
+                for host in ('codex','claude-code'):
+                    install=parser.parse_args(['install','--host',host,'--confirm'])
+                    self.assertEqual('user',shared_client.install(install)['scope'])
+                    args=parser.parse_args(['hook','--host',host])
+                    payload={'cwd':str(root),'session_id':'fixture','hook_event_name':'UserPromptSubmit','prompt':'private fixture'}
+                    with patch('sys.stdin',StringIO(json.dumps(payload))):
+                        output = shared_client.hook(args)
+                    self.assertIn('visibility=personal and project=',output['hookSpecificOutput']['additionalContext'])
+                    self.assertNotIn('private fixture',json.dumps(output))
+                    self.assertEqual(('personal','',''), tuple(request.call_args.args[2][k] for k in ('visibility','project','task')))
+                    with patch('sys.stdin',StringIO(json.dumps({**payload,'cwd':str(site)}))):
+                        shared_client.hook(args)
+                    self.assertEqual(('team','continuara/website'),tuple(request.call_args.args[2][k] for k in ('visibility','project')))
+                    request.reset_mock()
+                    local=parser.parse_args(['hook','--host',host,'--project',str(site)])
+                    with patch('sys.stdin',StringIO(json.dumps({**payload,'cwd':str(site)}))):
+                        self.assertEqual({},shared_client.hook(local))
+                    request.assert_not_called()
+                actual=json.loads((claude_home/'settings.json').read_text())
+                self.assertEqual(preserved['language'],actual['language'])
+                self.assertEqual({'codex','claude-code'},set(json.loads(profile.read_text())['global_hooks']))
+
+    def test_global_capture_defaults_to_personal_even_in_a_team_folder(self):
+        config={'url':'http://localhost','token':'fixture','global_hooks':{'codex':{}},'projects':{
+            str(Path.cwd()):{'visibility':'team','project':'continuara/website'}}}
+        with patch('judgment_layer.shared_client.profile',return_value=config), patch('judgment_layer.shared_client.request',return_value={}) as request:
+            for payload, expected in (({},('personal','')),({'visibility':'team'},('team','continuara/website')),
+                                      ({'project':'chosen-scope'},('personal','chosen-scope'))):
+                with patch('sys.stdin',StringIO(json.dumps(payload))), patch('builtins.print'):
+                    self.assertEqual(0,shared_client.main(['capture','--from','-']))
+                self.assertEqual(expected,tuple(request.call_args.args[2][k] for k in ('visibility','project')))
 
 
 class SharedDogfood(unittest.TestCase):

@@ -20,12 +20,14 @@ Create an agent connection token in the dashboard. Only check team access if tha
 
 ```sh
 proofpress shared connect --url https://YOUR-SERVICE.onrender.com
-proofpress shared install --host codex --project . --name continuara/website --visibility team --confirm
-proofpress shared install --host claude-code --project . --name continuara/website --visibility team --confirm
+proofpress shared install --host codex --confirm
+proofpress shared install --host claude-code --confirm
 proofpress shared doctor
 ```
 
-Restart each host and trust the project-local hooks in its native review UX. Advisory hooks preserve existing local enforcement hooks. The default hook sends only the project mapping and opaque task ID. To explicitly enable bounded task-text transmission for semantic matching, add `--include-task-text` to the installation command. Avoid private or sensitive task text. The hook adds scoped guidance and capture instructions at prompt submission, and a metadata-only completion observation at Stop. The agent extracts meaningful corrections into a bounded candidate. For additional automatic capture, explicitly add `--learn-from-prompts` with `--include-task-text`; the hook sends bounded likely correction/feedback prompts to the learning inbox, which can extract candidates during the daily worker run. It never imports all transcripts.
+Restart each host and review its user-level hooks. This installation makes personal guidance available across projects, and personal captures default to all projects unless they specify a project or applicability conditions. Existing team mappings still select team guidance alongside the person's eligible guidance. An explicit `--project . --name continuara/website --visibility team` sets a team mapping. The project hook remains usable on an installation without a global hook for that host. Once a global hook is configured, the global hook handles the mapped project as well, preventing duplicate requests from the project's Proofpress hook.
+
+The default hook sends the project mapping and opaque task ID. If matching needs more context, the agent can submit a short, non-sensitive task description. To explicitly enable automatic bounded task-text transmission, add `--include-task-text` to the installation command. The hook adds scoped guidance and capture instructions at prompt submission, and a metadata-only completion observation at Stop. For additional automatic capture, explicitly add `--learn-from-prompts` with `--include-task-text`; the hook sends bounded likely correction or feedback prompts to the learning inbox, which can extract candidates during the daily worker run. Advisory hooks preserve existing local enforcement hooks.
 
 The connection credential is stored in the local user profile with restricted file permissions. Keep it out of repositories. A project mapped to `personal` receives only the individual's library; a team project can use personal and eligible team judgments.
 

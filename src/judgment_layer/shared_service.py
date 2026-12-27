@@ -10,25 +10,26 @@ from pathlib import Path
 import sqlite3
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .model import JudgmentError, canonical
 from .shared_learning import match, model_configured, start_worker
 from .shared_store import SharedStore
+from . import shared_oauth
 
 
 TOOL_SCHEMAS = {
     'proofpress_evaluate': ('Match personal and explicitly selected shared judgments to a bounded task. Returns advisory guidance and conflict requests; never grants action permission.', {
         'visibility':{'type':'string','enum':['personal','team']},'project':{'type':'string'},'task':{'type':'string'},
-        'task_id':{'type':'string'},'facts':{'type':'object'}}, ['visibility','project']),
+        'task_id':{'type':'string'},'facts':{'type':'object'}}, []),
     'proofpress_capture': ('Propose a reusable, low-risk judgment from an observed correction or decision. Include a minimal non-secret evidence excerpt and scope. Team scope must be explicitly authorized.', {
         'visibility':{'type':'string','enum':['personal','team']},'project':{'type':'string'},'statement':{'type':'string'},'rationale':{'type':'string'},
         'task_criteria':{'type':'string'},'decision_key':{'type':'string'},'conditions':{'type':'object'},'limits':{'type':'array','items':{'type':'string'}},
         'source_ref':{'type':'string'},'source_excerpt':{'type':'string'},'category':{'type':'string','enum':['preference','practice','principle','other']},
-        'revises':{'type':'string'},'base_digest':{'type':'string'}}, ['visibility','project','statement','source_ref','source_excerpt']),
+        'revises':{'type':'string'},'base_digest':{'type':'string'}}, ['statement','source_ref','source_excerpt']),
     'proofpress_observe': ('Record sourced qualitative feedback, outcome, correction or discovery. Use the exact judgment ID when known; do not infer success from silence.', {
         'visibility':{'type':'string','enum':['personal','team']},'project':{'type':'string'},'kind':{'type':'string','enum':['feedback','correction','outcome','discovery','task.completed']},
-        'note':{'type':'string'},'source_ref':{'type':'string'},'judgment_id':{'type':'string'},'task_id':{'type':'string'},'event_id':{'type':'string'}}, ['visibility','project','kind','source_ref'])}
+        'note':{'type':'string'},'source_ref':{'type':'string'},'judgment_id':{'type':'string'},'task_id':{'type':'string'},'event_id':{'type':'string'}}, ['kind','source_ref'])}
 
 
 def dispatch(store, actor, operation, value):
@@ -54,7 +55,8 @@ class Handler(BaseHTTPRequestHandler):
         # No request URI, credentials, or evidence in logs.
         return
 
-    def respond(self, status, value=None, *, content_type='application/json; charset=utf-8', cookie=None):
+    def respond(self, status, value=None, *, content_type='application/json; charset=utf-8', cookie=None, headers=None,
+                form_callback=None):
         if value is None: body=b''
         elif isinstance(value,bytes): body=value
         else: body=canonical(value).encode()
@@ -64,8 +66,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        form_sources="'self'"
+        if form_callback and shared_oauth.allowed_redirect(form_callback):
+            parsed=urlsplit(form_callback)
+            form_sources+=' '+parsed.scheme+'://'+parsed.netloc
+        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action "+form_sources+"; frame-ancestors 'none'; base-uri 'none'")
         if cookie is not None: self.send_header('Set-Cookie',cookie)
+        for name, value in (headers or {}).items():
+            self.send_header(name,value)
         self.end_headers()
         if body: self.wfile.write(body)
 
@@ -102,6 +110,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path=urlsplit(self.path).path
+        if path in {'/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp',
+                    '/.well-known/oauth-authorization-server','/oauth/authorize'}:
+            try:
+                base=shared_oauth.origin(self.server)
+                if path.startswith('/.well-known/'):
+                    return self.respond(200,shared_oauth.metadata(base,'protected-resource' in path))
+                self.guard_auth()
+                store=SharedStore(self.server.database)
+                try:
+                    store.db.executescript(shared_oauth.SCHEMA)
+                    values={k:v[0] for k,v in parse_qs(urlsplit(self.path).query,keep_blank_values=True).items() if len(v)==1}
+                    page=shared_oauth.authorize(store,values,base)
+                    return self.respond(200,page,content_type='text/html; charset=utf-8',form_callback=values.get('redirect_uri'))
+                finally: store.close()
+            except (JudgmentError,ValueError):
+                return self.respond(400,{'error':'Invalid authorization request'})
         if path=='/': return self.respond(200,files('judgment_layer').joinpath('shared_ui.html').read_bytes(),content_type='text/html; charset=utf-8')
         if path=='/healthz': return self.respond(200,{'ok':True})
         if path=='/readyz':
@@ -132,10 +156,27 @@ class Handler(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         store=SharedStore(self.server.database)
         try:
+            if path in {'/oauth/register','/oauth/authorize','/oauth/token'}:
+                store.db.executescript(shared_oauth.SCHEMA)
+                if path=='/oauth/register':
+                    self.guard_auth()
+                    return self.respond(201,shared_oauth.register(store,self.json_body()))
+                values=shared_oauth.form(self)
+                if path=='/oauth/authorize':
+                    self.guard_auth()
+                    return self.respond(303,headers={'Location':shared_oauth.consent(store,values)})
+                try:
+                    return self.respond(200,shared_oauth.exchange(store,values,shared_oauth.origin(self.server)))
+                except JudgmentError:
+                    return self.respond(400,{'error':'invalid_grant'})
             value=self.json_body()
             if path=='/mcp':
                 actor=self.actor(store,'agent')
-                if not actor: return self.respond(401,{'error':'Authentication required'})
+                if not actor and (not isinstance(value,dict) or value.get('method') not in {
+                    'initialize','tools/list','ping','notifications/initialized'}):
+                    base=shared_oauth.origin(self.server)
+                    return self.respond(401,{'error':'Authentication required'},headers={
+                        'WWW-Authenticate':'Bearer resource_metadata="'+base+'/.well-known/oauth-protected-resource/mcp"'})
                 return self.mcp(store,actor,value)
             if path.startswith('/v1/'):
                 actor=self.actor(store,'agent')
@@ -186,10 +227,11 @@ class Handler(BaseHTTPRequestHandler):
             offered=params.get('protocolVersion','2025-03-26')
             version=offered if offered in {'2024-11-05','2025-03-26','2025-06-18','2025-11-25'} else '2025-03-26'
             result={'protocolVersion':version,'capabilities':{'tools':{}},'serverInfo':{'name':'Proofpress Judgment','version':'0.1.0'},
-                    'instructions':'Use proofpress_evaluate before relevant tasks and proofpress_capture or proofpress_observe for meaningful user corrections and sourced outcomes. Only send bounded non-secret evidence. The shared library supplies advisory guidance.'}
+                    'instructions':'Before any meaningful engineering, business or design task call proofpress_evaluate with a short non-sensitive task description. Personal guidance is the default across projects. Apply returned judgments within their limits, and check the finished work against them. Use proofpress_capture or proofpress_observe for meaningful corrections and sourced outcomes. Only send bounded non-secret evidence. The shared library supplies advisory guidance.'}
         elif method=='ping': result={}
         elif method=='tools/list':
-            result={'tools':[{'name':n,'description':a[0],'inputSchema':{'type':'object','properties':a[1],'required':a[2],'additionalProperties':False}} for n,a in TOOL_SCHEMAS.items()]}
+            result={'tools':[{'name':n,'description':a[0],'inputSchema':{'type':'object','properties':a[1],'required':a[2],'additionalProperties':False},
+                              'securitySchemes':[{'type':'oauth2','scopes':['personal']}]} for n,a in TOOL_SCHEMAS.items()]}
         elif method=='tools/call' and params.get('name') in TOOL_SCHEMAS:
             try:
                 answer=dispatch(store,actor,params['name'].removeprefix('proofpress_'),params.get('arguments',{}))

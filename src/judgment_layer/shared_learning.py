@@ -42,9 +42,9 @@ def choose(question, state, options):
 
 
 def match(record, task):
-    return choose('Does the bounded task meet the stated applicability criteria and limits?',
+    return choose('Classify the task by the judgment’s applicability condition. A clear match qualifies; use exclude for a clearly different task type, and unknown only for genuine ambiguity. Generic advisory-only limits are not additional task categories.',
                   {'criteria':record['applicability']['task_criteria'],'limits':record['applicability']['limits'],'task':task},
-                  {'apply':'Clearly in scope and relevant.', 'exclude':'Not applicable.', 'unknown':'Insufficient facts or ambiguous.'})
+                  {'apply':'The task clearly falls in the stated criteria and limits.', 'exclude':'The task clearly falls outside the stated criteria.', 'unknown':'A relevant scope condition cannot be determined.'})
 
 
 def verify_candidate(row, active):

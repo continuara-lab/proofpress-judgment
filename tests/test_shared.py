@@ -16,6 +16,30 @@ from judgment_layer.shared_learning import evaluate_pending, dream, choose, stru
 
 
 class SharedClientScope(unittest.TestCase):
+    def test_claude_condenses_applicable_guidance_without_changing_codex(self):
+        config={'url':'http://localhost','token':'fixture','global_hooks':{'codex':{},'claude-code':{}}}
+        payload={'cwd':str(Path.cwd()),'session_id':'fixture','hook_event_name':'UserPromptSubmit'}
+        result={'guidance':[{'statement':'Apply empty project scopes across projects','limits':['Personal only']}],
+                'conflicts':[],'receipt_id':'evt_fixture','task_id':'task_fixture'}
+
+        def output(host, response):
+            args=shared_client.parser().parse_args(['hook','--host',host])
+            with patch('sys.stdin',StringIO(json.dumps(payload))), patch('judgment_layer.shared_client.profile',return_value=config), \
+                    patch('judgment_layer.shared_client.task_id',return_value='task_fixture'), \
+                    patch('judgment_layer.shared_client.request',return_value=response):
+                return shared_client.hook(args)['hookSpecificOutput']['additionalContext']
+
+        short=output('claude-code',result)
+        self.assertIn('Scope: Personal only',short)
+        self.assertIn('Proofpress receipt: evt_fixture',short)
+        self.assertIn('Before finishing',short)
+        standard=output('codex',result)
+        self.assertEqual(result['guidance'],json.loads(standard.rsplit('\n',1)[-1])['judgments'])
+        for fallback in ({'conflicts':[{'request_id':'req_fixture'}]},
+                         {'skipped':[{'reason':'semantic_context_unavailable'}]}):
+            context=output('claude-code',{**result,**fallback})
+            self.assertIn('review_ui',json.loads(context.rsplit('\n',1)[-1]))
+
     def test_global_hooks_cover_non_repo_tasks_and_keep_existing_team_mapping(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -126,6 +150,84 @@ class SharedDogfood(unittest.TestCase):
         x={'visibility':'team','project':'continuara/website','kind':'feedback','note':'Synthetic feedback','source_ref':'test','event_id':'unique'}
         self.assertEqual(self.store.observation(self.bot,x),self.store.observation(self.bot,x))
         self.assertRaises(JudgmentError,self.store.observation,self.bot,{**x,'note':'Different'})
+
+    def test_semantic_matching_across_domains_without_automatic_learning(self):
+        for domain in ('engineering','business','design'):
+            c=self.capture(self.first,'personal', 'Use guidance for '+domain,key=domain,
+                           project='',task_criteria=domain)
+            self.approve(self.first,c)
+        self.assertFalse(self.store.policy(self.first['id'],'personal')['enabled'])
+        for domain in ('engineering','business','design'):
+            result=self.store.evaluate(self.bot,{'task':domain},lambda record,task:{
+                'choice':'apply' if record['applicability']['task_criteria']==task else 'exclude'})
+            self.assertEqual(['Use guidance for '+domain],[j['statement'] for j in result['guidance']])
+
+    def test_public_client_oauth_is_personal_and_code_is_single_use(self):
+        from judgment_layer import shared_oauth
+        import base64, hashlib
+        self.store.db.executescript(shared_oauth.SCHEMA)
+        redirect='https://chatgpt.com/connector/oauth/synthetic'
+        client=shared_oauth.register(self.store,{'redirect_uris':[redirect]})
+        verifier='a'*43
+        challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+        shared_oauth.authorize(self.store,{'client_id':client['client_id'],'redirect_uri':redirect,
+            'response_type':'code','code_challenge_method':'S256','code_challenge':challenge,'state':'synthetic'},'https://proofpress.example')
+        pending=self.store.db.execute('SELECT id FROM oauth_requests').fetchone()[0]
+        from urllib.parse import parse_qs,urlsplit
+        returned=shared_oauth.consent(self.store,{'request':pending,'name':'A','password':'synthetic-password-a'})
+        code=parse_qs(urlsplit(returned).query)['code'][0]
+        payload={'client_id':client['client_id'],'redirect_uri':redirect,'grant_type':'authorization_code',
+                 'code':code,'code_verifier':verifier}
+        self.assertRaises(JudgmentError,shared_oauth.exchange,self.store,{**payload,'code_verifier':'b'*43},'https://proofpress.example')
+        token=shared_oauth.exchange(self.store,payload,'https://proofpress.example')
+        self.assertFalse(self.store.identity(token['access_token'],'agent')['team'])
+        self.assertEqual(self.first['id'],self.store.identity(token['access_token'],'agent')['id'])
+        self.assertRaises(JudgmentError,shared_oauth.exchange,self.store,payload,'https://proofpress.example')
+        self.assertRaises(JudgmentError,shared_oauth.register,self.store,{'redirect_uris':['https://example.com/callback']})
+
+    def test_oauth_http_discovery_and_personal_mcp(self):
+        import base64, hashlib, re
+        from urllib.parse import urlencode, parse_qs, urlsplit
+        from urllib.request import build_opener
+        from judgment_layer.assessment import NoRedirect
+        server=Server(('127.0.0.1',0),self.path,'synthetic-secret',False)
+        thread=threading.Thread(target=server.serve_forever,daemon=True); thread.start()
+        base='http://127.0.0.1:'+str(server.server_address[1])
+        opener=build_opener(NoRedirect())
+        def post(path, data, form=False, token=None):
+            body=urlencode(data).encode() if form else json.dumps(data).encode()
+            headers={'Content-Type':'application/x-www-form-urlencoded' if form else 'application/json'}
+            if token: headers['Authorization']='Bearer '+token
+            return opener.open(Request(base+path,data=body,headers=headers),timeout=5)
+        rpc={'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'proofpress_evaluate','arguments':{}}}
+        try:
+            with patch.dict('os.environ',{'PROOFPRESS_PUBLIC_URL':'','RENDER_EXTERNAL_URL':''}):
+                with self.assertRaises(HTTPError) as failure: post('/mcp',rpc)
+                self.assertEqual(401,failure.exception.code)
+                self.assertIn('oauth-protected-resource',failure.exception.headers['WWW-Authenticate'])
+                with opener.open(base+'/.well-known/oauth-protected-resource/mcp') as response:
+                    self.assertEqual(base+'/mcp',json.load(response)['resource'])
+                redirect='https://chatgpt.com/connector/oauth/synthetic'
+                with post('/oauth/register',{'redirect_uris':[redirect]}) as response:
+                    client=json.load(response)['client_id']
+                verifier='x'*43
+                challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+                query=urlencode({'client_id':client,'redirect_uri':redirect,'response_type':'code',
+                    'code_challenge_method':'S256','code_challenge':challenge,'state':'test'})
+                with opener.open(base+'/oauth/authorize?'+query) as response:
+                    self.assertIn("form-action 'self' https://chatgpt.com;",response.headers['Content-Security-Policy'])
+                    pending=re.search(r'name="request" value="([^"]+)"',response.read().decode())[1]
+                with self.assertRaises(HTTPError) as redirect_response:
+                    post('/oauth/authorize',{'request':pending,'name':'A','password':'synthetic-password-a'},True)
+                self.assertEqual(303,redirect_response.exception.code)
+                code=parse_qs(urlsplit(redirect_response.exception.headers['Location']).query)['code'][0]
+                with post('/oauth/token',{'grant_type':'authorization_code','code':code,'client_id':client,
+                          'redirect_uri':redirect,'code_verifier':verifier},True) as response:
+                    token=json.load(response)['access_token']
+                with post('/mcp',rpc,token=token) as response:
+                    self.assertFalse(json.load(response)['result']['isError'])
+        finally:
+            server.shutdown();server.server_close();thread.join(timeout=5)
 
     def test_disabled_backlog_does_not_starve_enabled_candidates(self):
         for index in range(21):

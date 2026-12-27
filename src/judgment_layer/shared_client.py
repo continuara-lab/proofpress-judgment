@@ -53,6 +53,30 @@ def request(config, operation, value=None):
         raise JudgmentError('Shared Proofpress service unavailable') from None
 
 
+def mcp_stdio():
+    config = profile()
+    url = endpoint(config['url']) + '/mcp'
+    for line in sys.stdin:
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(value,dict):
+            continue
+        req = Request(url,data=json.dumps(value).encode(),headers={
+            'Authorization':'Bearer '+config['token'],'Content-Type':'application/json',
+            'Accept':'application/json, text/event-stream'})
+        try:
+            with build_opener(NoRedirect()).open(req,timeout=60) as response:
+                body = response.read(1_000_000)
+            if body and 'id' in value:
+                print(json.dumps(json.loads(body),ensure_ascii=False),flush=True)
+        except (OSError,ValueError):
+            if 'id' in value:
+                print(json.dumps({'jsonrpc':'2.0','id':value['id'],
+                    'error':{'code':-32000,'message':'Proofpress service unavailable or connection expired'}}),flush=True)
+
+
 def connected_project(config, cwd, host=None):
     root=Path(cwd).resolve()
     matches=[(path,entry) for path,entry in config.get('projects',{}).items() if root.is_relative_to(Path(path))]
@@ -176,6 +200,20 @@ def backfill(args):
 
 
 
+def claude_guidance(judgments, receipt):
+    lines = ['Applicable Proofpress judgments for this task (advisory)']
+    for judgment in judgments:
+        lines.append('- ' + judgment['statement'])
+        if judgment['limits']:
+            lines.append('  Scope: ' + ' '.join(judgment['limits']))
+    lines.extend([
+        'Before finishing, check that the changed work follows these judgments within their scope.',
+        'For requested captures or observations, use proofpress shared capture or observe with bounded, non-sensitive evidence.',
+        'Proofpress receipt: ' + receipt,
+    ])
+    return '\n'.join(lines)
+
+
 def hook(args):
     try:
         value=json.load(sys.stdin); config=profile()
@@ -202,6 +240,11 @@ def hook(args):
                     pass
             guidance={'judgments':result['guidance'],'conflicts':result['conflicts'],'receipt':result['receipt_id'],
                       'review_ui':config['url'],'scope':entry['visibility'],'project':entry['project'],'task_id':result['task_id']}
+            needs_task_context = user_scope and not task and any(
+                item.get('reason')=='semantic_context_unavailable' for item in result.get('skipped',[]))
+            if args.host=='claude-code' and guidance['judgments'] and not guidance['conflicts'] and not needs_task_context:
+                context = claude_guidance(guidance['judgments'], guidance['receipt'])
+                return {'hookSpecificOutput':{'hookEventName':kind,'additionalContext':context}}
             capture_scope = ("Default reusable personal feedback to visibility=personal and project=\"\" so it applies across projects. "
                              "Use a narrower project or condition when supported by the feedback. Capture team guidance only for an explicitly mapped team project and reusable team feedback. "
                              if user_scope else "Use this task's scope and project; keep personal feedback private unless clearly team-relevant. ")
@@ -216,10 +259,12 @@ def hook(args):
                           "When the user asks to record sourced outcomes, corrections or discoveries, use `proofpress shared observe --from -` "
                           "(visibility, project, kind, note, source_ref, task_id, judgment_id when known). "
                           "Do not include raw transcripts, credentials, or private source material. If guidance conflicts, ask the human via the review UI; do not claim authorization.")
-            if user_scope and not task and any(item.get('reason')=='semantic_context_unavailable' for item in result.get('skipped',[])):
-                instructions += (" Some judgments need a task description. If the task can be described with a short, non-sensitive task type, "
-                                 "call `proofpress shared evaluate --from -` once with that description as `task` and reuse the supplied scope as `visibility`, "
-                                 "project and task_id. Exclude private prompts, customer data and source text.")
+            if needs_task_context:
+                instructions = ("Before starting substantive work, some active Proofpress judgments need a task description. "
+                                 "If the task can be described with a short, non-sensitive task type, call the proofpress_evaluate MCP tool "
+                                 "once, using that description as task and the supplied scope as visibility, project and task_id. "
+                                 "Use proofpress shared evaluate --from - if MCP is unavailable. Apply returned guidance within its scope. "
+                                 "Exclude private prompts, customer data and source text.\n" + instructions)
             return {'hookSpecificOutput':{'hookEventName':kind,'additionalContext':instructions+'\n'+json.dumps(guidance,ensure_ascii=False)}}
         if kind=='Stop':
             tid=task_id(value,args.host)
@@ -251,6 +296,7 @@ def parser():
     for name in ['evaluate','capture','observe']:
         s=sub.add_parser(name); s.add_argument('--from',dest='source',required=True,help='JSON file or - for stdin')
     sub.add_parser('doctor')
+    sub.add_parser('mcp',help='Serve the connected library over local stdio MCP')
     s=sub.add_parser('hook',help=argparse.SUPPRESS); s.add_argument('--host',required=True);s.add_argument('--project')
     return p
 
@@ -258,6 +304,9 @@ def parser():
 def main(argv=None):
     args=parser().parse_args(argv)
     try:
+        if args.command=='mcp':
+            mcp_stdio()
+            return 0
         if args.command=='connect':
             token=os.getenv('PROOFPRESS_SHARED_AGENT_TOKEN') or getpass.getpass('Agent connection token: ')
             old=profile_path()

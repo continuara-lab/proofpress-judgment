@@ -16,6 +16,30 @@ from judgment_layer.shared_learning import evaluate_pending, dream, choose, stru
 
 
 class SharedClientScope(unittest.TestCase):
+    def test_claude_condenses_applicable_guidance_without_changing_codex(self):
+        config={'url':'http://localhost','token':'fixture','global_hooks':{'codex':{},'claude-code':{}}}
+        payload={'cwd':str(Path.cwd()),'session_id':'fixture','hook_event_name':'UserPromptSubmit'}
+        result={'guidance':[{'statement':'Apply empty project scopes across projects','limits':['Personal only']}],
+                'conflicts':[],'receipt_id':'evt_fixture','task_id':'task_fixture'}
+
+        def output(host, response):
+            args=shared_client.parser().parse_args(['hook','--host',host])
+            with patch('sys.stdin',StringIO(json.dumps(payload))), patch('judgment_layer.shared_client.profile',return_value=config), \
+                    patch('judgment_layer.shared_client.task_id',return_value='task_fixture'), \
+                    patch('judgment_layer.shared_client.request',return_value=response):
+                return shared_client.hook(args)['hookSpecificOutput']['additionalContext']
+
+        short=output('claude-code',result)
+        self.assertIn('Scope: Personal only',short)
+        self.assertIn('Proofpress receipt: evt_fixture',short)
+        self.assertIn('Before finishing',short)
+        standard=output('codex',result)
+        self.assertEqual(result['guidance'],json.loads(standard.rsplit('\n',1)[-1])['judgments'])
+        for fallback in ({'conflicts':[{'request_id':'req_fixture'}]},
+                         {'skipped':[{'reason':'semantic_context_unavailable'}]}):
+            context=output('claude-code',{**result,**fallback})
+            self.assertIn('review_ui',json.loads(context.rsplit('\n',1)[-1]))
+
     def test_global_hooks_cover_non_repo_tasks_and_keep_existing_team_mapping(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

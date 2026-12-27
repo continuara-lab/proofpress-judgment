@@ -1,9 +1,12 @@
 """Connect the same Proofpress CLI to a personal/team judgment service."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import getpass
+from heapq import nlargest
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 from urllib.error import HTTPError, URLError
@@ -12,7 +15,7 @@ from urllib.request import Request, build_opener
 
 from .assessment import NoRedirect
 from .hosts import atomic_json
-from .model import JudgmentError, digest
+from .model import JudgmentError, digest, instant
 from .setup import check_path
 from .shared_store import project_name, safe_excerpt
 
@@ -99,11 +102,60 @@ def task_id(value,host,starting=False):
     raise JudgmentError('No observed task start')
 
 
+FEEDBACK_MARKERS = ('instead', 'next time', 'i prefer', 'please avoid', 'that is wrong',
+                    '不对', '不要', '以后', '我更喜欢', '我希望以后', '下次', '应该改成', '我觉得这样不', '反馈')
+FEEDBACK_PATTERN = re.compile('|'.join(map(re.escape, FEEDBACK_MARKERS)), re.IGNORECASE)
+
+
 def feedback_prompt(task):
     # Opportunistic signals only; the learning worker independently evaluates evidence.
-    lowered=task.casefold()
-    return any(marker in lowered for marker in ('instead', 'next time', 'i prefer', 'please avoid', 'that is wrong',
-        '不对','不要','以后','我更喜欢','我希望以后','下次','应该改成','我觉得这样不','反馈'))
+    return FEEDBACK_PATTERN.search(task) is not None
+
+
+def backfill(args):
+    from .history import MAX_SESSION_BYTES, read_source, scan
+
+    project = Path(args.project).resolve()
+    if not project.is_dir():
+        raise JudgmentError('Project must exist')
+    if args.root and not args.host:
+        raise JudgmentError('--root requires an explicit --host')
+    latest = datetime.now(timezone.utc)
+    hosts = [args.host] if args.host else ['codex', 'claude-code']
+    history_by_host = {host: scan(args.root, project, args.days, agent=host) for host in hosts}
+    cutoff = latest - timedelta(days=args.days)
+    feedback = {}
+    sessions = {}
+    for host, found in history_by_host.items():
+        sessions[host] = {'found': len(found['sessions']), 'skipped': found['skipped']}
+        for session in found['sessions']:
+            try:
+                batch = read_source(session['path'], project, limit=MAX_SESSION_BYTES, agent=host)
+            except (JudgmentError, OSError):
+                sessions[host]['skipped'] += 1
+                continue
+            for message in batch['messages']:
+                if message['role'] != 'user':
+                    continue
+                content = ' '.join(message['text'].split())
+                marker = FEEDBACK_PATTERN.search(content)
+                if content.startswith('<') or '[REDACTED]' in content or not marker:
+                    continue
+                try:
+                    timestamp = instant(message['timestamp'])
+                except JudgmentError:
+                    continue
+                if cutoff <= timestamp <= latest:
+                    ref = message['source_ref']
+                    start = max(0, marker.start() - 80)
+                    excerpt = content[start:start + 320]
+                    feedback.setdefault(ref, {'host': host, 'source_ref': ref,
+                                              'timestamp': timestamp.astimezone(timezone.utc).isoformat(),
+                                              'excerpt': excerpt})
+    signals = nlargest(50, feedback.values(), key=lambda signal: signal['timestamp'])
+    return {'project': str(project), 'days': args.days, 'sessions': sessions,
+            'signals_found': len(feedback), 'signals': signals, 'truncated': len(feedback) > len(signals),
+            'boundary': 'Local preview of possible human feedback. No history is imported, sent, or admitted.'}
 
 
 
@@ -156,6 +208,11 @@ def parser():
     s.add_argument('--include-task-text',action='store_true',help='Opt in to sending a bounded, credential-screened current task description for semantic matching')
     s.add_argument('--learn-from-prompts',action='store_true',help='Opt in to recording bounded likely correction and feedback prompts for daily learning')
     s.add_argument('--confirm',action='store_true')
+    s=sub.add_parser('backfill',help='Preview recent human feedback in local project history')
+    s.add_argument('--project',default='.')
+    s.add_argument('--host',choices=['codex','claude-code'],help='Select one host; defaults to both')
+    s.add_argument('--days',type=int,default=7)
+    s.add_argument('--root',help='Override the selected host’s local history directory')
     for name in ['evaluate','capture','observe']:
         s=sub.add_parser(name); s.add_argument('--from',dest='source',required=True,help='JSON file or - for stdin')
     sub.add_parser('doctor')
@@ -174,6 +231,7 @@ def main(argv=None):
             info=request(config,'profile'); atomic_json(old,config)
             result={'connected':True,'name':info['name'],'team':info['team'],'url':config['url']}
         elif args.command=='install': result=install(args)
+        elif args.command=='backfill': result=backfill(args)
         elif args.command=='hook': result=hook(args)
         elif args.command=='doctor':
             config=profile(); result={'connected':request(config,'profile'),'url':config['url'],'projects':config.get('projects',{})}

@@ -23,11 +23,12 @@ def scrub(text):
     text=re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)','[REDACTED]',text)
     text=re.sub(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|glpat-[A-Za-z0-9_-]{12,})','[REDACTED]',text)
     text=re.sub(r'(?i)(?:Bearer\s+\S+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*[\"\']?[^\s\"\',}]+)','[REDACTED]',text)
-    return text
+    return re.sub(r'\bvck_[A-Za-z0-9_-]{12,}', '[REDACTED]', text)
 
 
 AGENT_LABELS = {'codex': 'Codex', 'claude-code': 'Claude Code', 'cursor': 'Cursor'}
 MESSAGE_ROLES = ('user', 'assistant')
+MAX_SESSION_BYTES = 32 * 1024 * 1024
 
 
 def default_root(agent):
@@ -104,7 +105,7 @@ def session_path(file):
     path = Path(file).expanduser()
     if path.is_symlink() or path.suffix != '.jsonl' or not path.is_file():
         raise JudgmentError('Select a regular session JSONL file')
-    if path.stat().st_size > 32 * 1024 * 1024:
+    if path.stat().st_size > MAX_SESSION_BYTES:
         raise JudgmentError('Session exceeds the 32 MiB reader limit')
     return path
 

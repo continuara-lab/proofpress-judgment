@@ -39,6 +39,8 @@ Grok Bot integration is cooperative through MCP. The service does not intercept 
 
 ## Learning and review
 
+Run `proofpress shared backfill --project .` after installation to preview possible human corrections and feedback in the last seven days of local Codex and Claude Code sessions for that project. Add `--host codex` or `--host claude-code` to select a host, or `--days` to change the window. The command reports up to 50 recent signals with source references and short excerpts. The keyword filter can miss implicit feedback or surface one-off instructions. This is a local preview and requires no account or connection token. To learn from a selected item, use `proofpress shared observe --from -` to submit a bounded observation with its source reference.
+
 The service scans new candidates for policy-enabled, evidence-supported low-risk guidance. It leaves unsupported or conflicting records in the inbox. Its daily model-assisted worker consumes bounded qualitative observations, evaluates linked judgments where possible, and proposes new or revised guidance. Each revision remains explicit and independently evaluable. A supplied guidance receipt is a record of what was returned, and does not establish adherence or causal improvement.
 
 The browser dashboard supports review, withdrawal, automatic learning policy, conflict resolution and activity inspection. `proofpress shared capture --from -`, `proofpress shared evaluate --from -` and `proofpress shared observe --from -` accept JSON on stdin. The remote MCP exposes those same operations. An explicit human review remains a browser action, never an agent-tool action.

@@ -282,3 +282,10 @@ full records. Agents propose and retrieve; humans control admission and enforcem
 This repository develops the personal CLI. The [public Proofpress repository](https://github.com/chenmingtang830/proofpress)
 contains the existing MCP/server implementation and research. Their installation
 commands and stores differ. [Repository map](docs/REPOSITORIES.md)
+
+## Shared dogfood service
+
+Connect a personal or team library to multiple agents through an authenticated
+shared service, advisory lifecycle hooks and a remote MCP adapter. See the
+[shared dogfood guide](docs/SHARED-DOGFOOD.md) for setup, deployment and the
+current learning and enforcement boundaries.

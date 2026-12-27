@@ -1,0 +1,190 @@
+"""Connect the same Proofpress CLI to a personal/team judgment service."""
+import argparse
+import getpass
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, build_opener
+
+from .assessment import NoRedirect
+from .hosts import atomic_json
+from .model import JudgmentError, digest
+from .setup import check_path
+from .shared_store import project_name, safe_excerpt
+
+
+def profile_path():
+    return Path(os.getenv('PROOFPRESS_SHARED_PROFILE',str(Path.home()/'.config'/'proofpress'/'shared.json'))).expanduser()
+
+
+def profile():
+    path=profile_path()
+    if not path.is_file() or path.is_symlink(): raise JudgmentError('Run proofpress shared connect first')
+    config=json.loads(path.read_text())
+    if not config.get('url') or not config.get('token'): raise JudgmentError('Invalid shared profile')
+    return config
+
+
+def endpoint(url):
+    parsed=urlsplit(url)
+    if (parsed.scheme!='https' and not (parsed.scheme=='http' and parsed.hostname in {'localhost','127.0.0.1','::1'})) or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {'','/'}:
+        raise JudgmentError('Use an HTTPS base URL or a local development URL')
+    return url.rstrip('/')
+
+
+def request(config, operation, value=None):
+    data=json.dumps(value,ensure_ascii=False).encode() if value is not None else None
+    req=Request(endpoint(config['url'])+'/v1/'+operation,data=data,headers={'Authorization':'Bearer '+config['token'],'Content-Type':'application/json'})
+    try:
+        with build_opener(NoRedirect()).open(req,timeout=25) as response:
+            return json.loads(response.read(250_000))
+    except HTTPError as exc:
+        try: info=json.loads(exc.read(4000)); message=info.get('error','Service error')
+        except Exception: message='Service error'
+        raise JudgmentError(message) from None
+    except URLError:
+        raise JudgmentError('Shared Proofpress service unavailable') from None
+
+
+def connected_project(config, cwd):
+    root=Path(cwd).resolve()
+    matches=[(path,entry) for path,entry in config.get('projects',{}).items() if root.is_relative_to(Path(path))]
+    if not matches: return {'visibility':'personal','project':'','include_task_text':False}
+    return max(matches,key=lambda item:len(item[0]))[1]
+
+
+def install(args):
+    config=profile(); root=Path(args.project).resolve()
+    if not root.is_dir(): raise JudgmentError('Project must exist')
+    name=project_name(args.name or root.name)
+    if args.learn_from_prompts and not args.include_task_text:
+        raise JudgmentError('--learn-from-prompts requires --include-task-text')
+    entry={'visibility':args.visibility,'project':name,'include_task_text':args.include_task_text,'learn_from_prompts':args.learn_from_prompts}
+    if args.visibility=='team' and not request(config,'profile').get('team'):
+        raise JudgmentError('Create an agent connection token with team access')
+    path=root/('.codex/hooks.json' if args.host=='codex' else '.claude/settings.local.json')
+    check_path(path,root)
+    raw=json.loads(path.read_text()) if path.exists() else {}
+    if not isinstance(raw,dict) or not isinstance(raw.get('hooks',{}),dict): raise JudgmentError('Unsupported hook settings')
+    command=shlex.join([sys.executable,'-m','judgment_layer.shared_client','hook','--host',args.host,'--project',str(root)])
+    handler={'hooks':[{'type':'command','command':command,'timeout':30}]}
+    for name in ('UserPromptSubmit','Stop'):
+        hooks=raw.setdefault('hooks',{}).setdefault(name,[])
+        if not isinstance(hooks,list): raise JudgmentError('Unsupported hook list')
+        if handler not in hooks: hooks.append(handler)
+    if args.confirm:
+        config.setdefault('projects',{})[str(root)]=entry
+        atomic_json(profile_path(),config)
+        atomic_json(path,raw)
+    return {'configured':args.confirm,'path':str(path),'project':entry,'host':args.host,
+            'boundary':'Advisory task guidance and cooperative evidence capture. Trust the new hook in the agent before use.'}
+
+
+def task_id(value,host,starting=False):
+    import secrets
+    session=value.get('session_id')
+    if not isinstance(session,str) or not session: raise JudgmentError('Host session is missing')
+    if value.get('turn_id'):
+        return 'task_'+digest([host,session,value['turn_id']])[7:39]
+    path=profile_path().parent/'active-tasks'/('task_'+digest([host,session])[7:39]+'.json')
+    if starting:
+        identifier='task_'+secrets.token_hex(16)
+        atomic_json(path,{'task_id':identifier})
+        return identifier
+    if path.exists() and not path.is_symlink(): return json.loads(path.read_text())['task_id']
+    raise JudgmentError('No observed task start')
+
+
+def feedback_prompt(task):
+    # Opportunistic signals only; the learning worker independently evaluates evidence.
+    lowered=task.casefold()
+    return any(marker in lowered for marker in ('instead', 'next time', 'i prefer', 'please avoid', 'that is wrong',
+        '不对','不要','以后','我更喜欢','我希望以后','下次','应该改成','我觉得这样不','反馈'))
+
+
+
+def hook(args):
+    try:
+        value=json.load(sys.stdin); config=profile(); root=Path(args.project).resolve()
+        cwd=Path(value.get('cwd','')).resolve()
+        if not cwd.is_relative_to(root): return {}
+        entry=connected_project(config,cwd); kind=value.get('hook_event_name','')
+        if kind=='UserPromptSubmit':
+            task=''
+            if entry.get('include_task_text'):
+                try: task=safe_excerpt(str(value.get('prompt',''))[:1500])
+                except JudgmentError: task=''
+            tid=task_id(value,args.host,starting=True)
+            result=request(config,'evaluate',{'visibility':entry['visibility'],'project':entry['project'],'task':task,'task_id':tid})
+            if entry.get('learn_from_prompts') and task and feedback_prompt(task):
+                try:
+                    request(config,'observe',{'visibility':entry['visibility'],'project':entry['project'],
+                        'kind':'feedback','note':task,'source_ref':args.host+':'+str(value.get('session_id','unknown')),
+                        'task_id':tid,'event_id':tid+':feedback'})
+                except JudgmentError:
+                    pass
+            guidance={'judgments':result['guidance'],'conflicts':result['conflicts'],'receipt':result['receipt_id'],
+                      'review_ui':config['url'],'scope':entry['visibility'],'project':entry['project'],'task_id':result['task_id']}
+            instructions=("Proofpress shared guidance is advisory. Use only the supplied judgments within their limits. "
+                          "When you receive explicit reusable user corrections, design preferences or qualitative feedback, "
+                          "record a bounded candidate with `proofpress shared capture --from -` (JSON stdin: visibility, project, statement, rationale, "
+                          "task_criteria, decision_key, source_ref, source_excerpt, category). "
+                          "Use this task's scope and project; do not share personal feedback with the team unless clearly team-relevant. "
+                          "Use `proofpress shared observe --from -` for sourced outcomes, corrections or discoveries (visibility, project, kind, note, source_ref, task_id, judgment_id when known). "
+                          "Do not include raw transcripts, credentials, or private source material. If guidance conflicts, ask the human via the review UI; do not claim authorization.")
+            return {'hookSpecificOutput':{'hookEventName':kind,'additionalContext':instructions+'\n'+json.dumps(guidance,ensure_ascii=False)}}
+        if kind=='Stop':
+            request(config,'observe',{'visibility':entry['visibility'],'project':entry['project'],'kind':'task.completed',
+                                     'source_ref':args.host+':'+str(value.get('session_id','unknown')),
+                                     'task_id':task_id(value,args.host),'event_id':task_id(value,args.host)+':completed'})
+        return {}
+    except Exception:
+        # Missing shared guidance never impersonates a local action gate or blocks ordinary work.
+        return {}
+
+
+def parser():
+    p=argparse.ArgumentParser(prog='proofpress shared',description=__doc__); sub=p.add_subparsers(dest='command',required=True)
+    s=sub.add_parser('connect',help='Store a scoped agent connection token locally'); s.add_argument('--url',required=True)
+    s=sub.add_parser('install',help='Register project-local advisory lifecycle hooks')
+    s.add_argument('--host',choices=['codex','claude-code'],required=True); s.add_argument('--project',default='.')
+    s.add_argument('--name'); s.add_argument('--visibility',choices=['personal','team'],default='personal')
+    s.add_argument('--include-task-text',action='store_true',help='Opt in to sending a bounded, credential-screened current task description for semantic matching')
+    s.add_argument('--learn-from-prompts',action='store_true',help='Opt in to recording bounded likely correction and feedback prompts for daily learning')
+    s.add_argument('--confirm',action='store_true')
+    for name in ['evaluate','capture','observe']:
+        s=sub.add_parser(name); s.add_argument('--from',dest='source',required=True,help='JSON file or - for stdin')
+    sub.add_parser('doctor')
+    s=sub.add_parser('hook',help=argparse.SUPPRESS); s.add_argument('--host',required=True);s.add_argument('--project',required=True)
+    return p
+
+
+def main(argv=None):
+    args=parser().parse_args(argv)
+    try:
+        if args.command=='connect':
+            token=os.getenv('PROOFPRESS_SHARED_AGENT_TOKEN') or getpass.getpass('Agent connection token: ')
+            config={'url':endpoint(args.url),'token':token,'projects':{}}
+            old=profile_path()
+            if old.exists(): config['projects']=profile().get('projects',{})
+            info=request(config,'profile'); atomic_json(old,config)
+            result={'connected':True,'name':info['name'],'team':info['team'],'url':config['url']}
+        elif args.command=='install': result=install(args)
+        elif args.command=='hook': result=hook(args)
+        elif args.command=='doctor':
+            config=profile(); result={'connected':request(config,'profile'),'url':config['url'],'projects':config.get('projects',{})}
+        else:
+            config=profile(); value=json.loads(sys.stdin.read() if args.source=='-' else Path(args.source).read_text())
+            entry=connected_project(config,Path.cwd())
+            for key in ('visibility','project'): value.setdefault(key,entry[key])
+            result=request(config,args.command,value)
+        print(json.dumps(result,ensure_ascii=False,indent=2)); return 0
+    except (JudgmentError,OSError,ValueError) as exc:
+        print('Proofpress: '+str(exc),file=sys.stderr); return 1
+
+
+if __name__=='__main__': sys.exit(main())

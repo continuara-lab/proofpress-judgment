@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: proofpress-judgment
+    runtime: python
+    plan: starter
+    region: oregon
+    branch: main
+    buildCommand: pip install .
+    startCommand: proofpress-shared-server --host 0.0.0.0
+    healthCheckPath: /readyz
+    autoDeployTrigger: off
+    disk:
+      name: judgment-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PROOFPRESS_SHARED_DATABASE
+        value: /var/data/judgments.db
+      - key: PROOFPRESS_BOOTSTRAP_TOKEN
+        generateValue: true
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        sync: false

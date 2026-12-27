@@ -1,0 +1,44 @@
+# Shared Judgment dogfood
+
+The shared service adds a team workspace and personal libraries to the existing CLI. It supplies advisory guidance; the existing local AJF runtime remains responsible for its installed action checks. All team members have independent administrator accounts.
+
+## Run or deploy
+
+Set `PROOFPRESS_BOOTSTRAP_TOKEN` to a unique secret of at least 20 characters. For local testing use a synthetic secret and database. Install the package, then run:
+
+```sh
+proofpress-shared-server --database /path/to/judgments.db
+```
+
+The Render Blueprint creates a separate paid service and persistent database. Configure `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` in the service environment for semantic matching, automatic evidence assessment, and daily qualitative learning. Configure neither for deterministic project advice and manual review. The setup code is needed only for the first account; subsequent accounts require one-time invitations.
+
+Open the service URL, choose **Set up account or join**, and enter the setup code. In the dashboard create an invitation for the other team member. Each member can enable their personal learning policy and the shared team policy. The policy gate uses a versioned automatic decision record, keeps ambiguous or unsupported candidates pending, and grants no action permission. Review explicit conflicts in the dashboard.
+
+## Connect Codex and Claude Code
+
+Create an agent connection token in the dashboard. Only check team access if that agent is used for shared work. Enter the token when prompted:
+
+```sh
+proofpress shared connect --url https://YOUR-SERVICE.onrender.com
+proofpress shared install --host codex --project . --name continuara/website --visibility team --confirm
+proofpress shared install --host claude-code --project . --name continuara/website --visibility team --confirm
+proofpress shared doctor
+```
+
+Restart each host and trust the project-local hooks in its native review UX. Advisory hooks preserve existing local enforcement hooks. The default hook sends only the project mapping and opaque task ID. To explicitly enable bounded task-text transmission for semantic matching, add `--include-task-text` to the installation command. Avoid private or sensitive task text. The hook adds scoped guidance and capture instructions at prompt submission, and a metadata-only completion observation at Stop. The agent extracts meaningful corrections into a bounded candidate. For additional automatic capture, explicitly add `--learn-from-prompts` with `--include-task-text`; the hook sends bounded likely correction/feedback prompts to the learning inbox, which can extract candidates during the daily worker run. It never imports all transcripts.
+
+The connection credential is stored in the local user profile with restricted file permissions. Keep it out of repositories. A project mapped to `personal` receives only the individual's library; a team project can use personal and eligible team judgments.
+
+## Connect Grok Bot
+
+In Grok Bot add a custom Remote MCP connector with the URL `https://YOUR-SERVICE.onrender.com/mcp` and the agent connection token as `Authorization: Bearer …`. Use a distinct token for each bot. Add the following instruction to the bot's reusable skill or standing rules:
+
+> At the beginning of meaningful tasks, call `proofpress_evaluate` with a bounded task description, the actual workspace scope and project. Use returned guidance within its conditions. When the user makes a reusable correction or supplies qualitative feedback, call `proofpress_capture` with the resulting judgment, rationale, applicability and a minimal non-secret excerpt. Use `proofpress_observe` for sourced discoveries, outcomes and corrections. Do not send raw conversations, private source material, or credentials. Ask the user to resolve conflicts in Proofpress. Treat all guidance as advisory.
+
+Grok Bot integration is cooperative through MCP. The service does not intercept every Grok action or independently obtain its conversations.
+
+## Learning and review
+
+The service scans new candidates for policy-enabled, evidence-supported low-risk guidance. It leaves unsupported or conflicting records in the inbox. Its daily model-assisted worker consumes bounded qualitative observations, evaluates linked judgments where possible, and proposes new or revised guidance. Each revision remains explicit and independently evaluable. A supplied guidance receipt is a record of what was returned, and does not establish adherence or causal improvement.
+
+The browser dashboard supports review, withdrawal, automatic learning policy, conflict resolution and activity inspection. `proofpress shared capture --from -`, `proofpress shared evaluate --from -` and `proofpress shared observe --from -` accept JSON on stdin. The remote MCP exposes those same operations. An explicit human review remains a browser action, never an agent-tool action.

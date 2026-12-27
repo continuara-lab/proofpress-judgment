@@ -55,7 +55,8 @@ class Handler(BaseHTTPRequestHandler):
         # No request URI, credentials, or evidence in logs.
         return
 
-    def respond(self, status, value=None, *, content_type='application/json; charset=utf-8', cookie=None, headers=None):
+    def respond(self, status, value=None, *, content_type='application/json; charset=utf-8', cookie=None, headers=None,
+                form_callback=None):
         if value is None: body=b''
         elif isinstance(value,bytes): body=value
         else: body=canonical(value).encode()
@@ -65,7 +66,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        form_sources="'self'"
+        if form_callback and shared_oauth.allowed_redirect(form_callback):
+            parsed=urlsplit(form_callback)
+            form_sources+=' '+parsed.scheme+'://'+parsed.netloc
+        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action "+form_sources+"; frame-ancestors 'none'; base-uri 'none'")
         if cookie is not None: self.send_header('Set-Cookie',cookie)
         for name, value in (headers or {}).items():
             self.send_header(name,value)
@@ -116,7 +121,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     store.db.executescript(shared_oauth.SCHEMA)
                     values={k:v[0] for k,v in parse_qs(urlsplit(self.path).query,keep_blank_values=True).items() if len(v)==1}
-                    return self.respond(200,shared_oauth.authorize(store,values,base),content_type='text/html; charset=utf-8')
+                    page=shared_oauth.authorize(store,values,base)
+                    return self.respond(200,page,content_type='text/html; charset=utf-8',form_callback=values.get('redirect_uri'))
                 finally: store.close()
             except (JudgmentError,ValueError):
                 return self.respond(400,{'error':'Invalid authorization request'})

@@ -260,9 +260,11 @@ def hook(args):
                           "(visibility, project, kind, note, source_ref, task_id, judgment_id when known). "
                           "Do not include raw transcripts, credentials, or private source material. If guidance conflicts, ask the human via the review UI; do not claim authorization.")
             if needs_task_context:
-                instructions += (" Some judgments need a task description. If the task can be described with a short, non-sensitive task type, "
-                                 "call the proofpress_evaluate MCP tool if available, or `proofpress shared evaluate --from -`, once with that description as `task` and reuse the supplied scope as `visibility`, "
-                                 "project and task_id. Exclude private prompts, customer data and source text.")
+                instructions = ("Before starting substantive work, some active Proofpress judgments need a task description. "
+                                 "If the task can be described with a short, non-sensitive task type, call the proofpress_evaluate MCP tool "
+                                 "once, using that description as task and the supplied scope as visibility, project and task_id. "
+                                 "Use proofpress shared evaluate --from - if MCP is unavailable. Apply returned guidance within its scope. "
+                                 "Exclude private prompts, customer data and source text.\n" + instructions)
             return {'hookSpecificOutput':{'hookEventName':kind,'additionalContext':instructions+'\n'+json.dumps(guidance,ensure_ascii=False)}}
         if kind=='Stop':
             tid=task_id(value,args.host)

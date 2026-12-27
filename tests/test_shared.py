@@ -215,6 +215,7 @@ class SharedDogfood(unittest.TestCase):
                 query=urlencode({'client_id':client,'redirect_uri':redirect,'response_type':'code',
                     'code_challenge_method':'S256','code_challenge':challenge,'state':'test'})
                 with opener.open(base+'/oauth/authorize?'+query) as response:
+                    self.assertIn("form-action 'self' https://chatgpt.com;",response.headers['Content-Security-Policy'])
                     pending=re.search(r'name="request" value="([^"]+)"',response.read().decode())[1]
                 with self.assertRaises(HTTPError) as redirect_response:
                     post('/oauth/authorize',{'request':pending,'name':'A','password':'synthetic-password-a'},True)

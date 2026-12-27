@@ -67,7 +67,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
         form_sources="'self'"
-        if form_callback and shared_oauth.allowed_redirect(form_callback):
+        if (form_callback and form_callback not in shared_oauth.GROK_CALLBACKS
+                and shared_oauth.allowed_redirect(form_callback)):
             parsed=urlsplit(form_callback)
             form_sources+=' '+parsed.scheme+'://'+parsed.netloc
         self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action "+form_sources+"; frame-ancestors 'none'; base-uri 'none'")
@@ -164,7 +165,11 @@ class Handler(BaseHTTPRequestHandler):
                 values=shared_oauth.form(self)
                 if path=='/oauth/authorize':
                     self.guard_auth()
-                    return self.respond(303,headers={'Location':shared_oauth.consent(store,values)})
+                    location=shared_oauth.consent(store,values)
+                    continuation=shared_oauth.browser_return(location)
+                    if continuation is not None:
+                        return self.respond(200,continuation,content_type='text/html; charset=utf-8')
+                    return self.respond(303,headers={'Location':location})
                 try:
                     return self.respond(200,shared_oauth.exchange(store,values,shared_oauth.origin(self.server)))
                 except JudgmentError:

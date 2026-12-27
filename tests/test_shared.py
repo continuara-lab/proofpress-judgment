@@ -258,12 +258,19 @@ class SharedDogfood(unittest.TestCase):
                 query=urlencode({'client_id':client,'redirect_uri':redirect,'response_type':'code',
                     'code_challenge_method':'S256','code_challenge':challenge,'state':'test'})
                 with opener.open(base+'/oauth/authorize?'+query) as response:
-                    self.assertIn("form-action 'self' https://www.cursor.com;",response.headers['Content-Security-Policy'])
+                    self.assertIn("form-action 'self';",response.headers['Content-Security-Policy'])
                     pending=re.search(r'name="request" value="([^"]+)"',response.read().decode())[1]
-                with self.assertRaises(HTTPError) as redirect_response:
-                    post('/oauth/authorize',{'request':pending,'name':'A','password':'synthetic-password-a'},True)
-                self.assertEqual(303,redirect_response.exception.code)
-                code=parse_qs(urlsplit(redirect_response.exception.headers['Location']).query)['code'][0]
+                from html import unescape
+                with post('/oauth/authorize',{'request':pending,'name':'A','password':'synthetic-password-a'},True) as response:
+                    self.assertEqual(200,response.status)
+                    self.assertEqual('no-referrer',response.headers['Referrer-Policy'])
+                    body=response.read().decode()
+                    self.assertIn('location.replace(document.getElementById("oauth-return").href)',body)
+                    location=unescape(re.search(r'id="oauth-return" rel="noreferrer" href="([^"]+)"',body)[1])
+                self.assertEqual(redirect,location.partition('?')[0])
+                consent_params=parse_qs(urlsplit(location).query)
+                self.assertEqual(['test'],consent_params['state'])
+                code=consent_params['code'][0]
                 with post('/oauth/token',{'grant_type':'authorization_code','code':code,'client_id':client,
                           'redirect_uri':redirect,'code_verifier':verifier},True) as response:
                     token=json.load(response)['access_token']

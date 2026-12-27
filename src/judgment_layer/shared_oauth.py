@@ -42,17 +42,19 @@ def origin(server):
     raise JudgmentError('Set PROOFPRESS_PUBLIC_URL for OAuth')
 
 
+GROK_CALLBACKS = {
+    'https://www.cursor.com/agents/mcp/oauth/callback',
+    'https://www.cursor.com/bot/mcp/oauth/callback',
+}
+
+
 def allowed_redirect(value):
     if not isinstance(value,str) or len(value)>500 or any(ord(c)<33 or ord(c)==127 for c in value):
         return False
     parsed = urlsplit(value)
     if parsed.username or parsed.password or parsed.fragment:
         return False
-    # Grok Bot uses fixed HTTPS callbacks on its hosted connector backend.
-    if value in {
-        'https://www.cursor.com/agents/mcp/oauth/callback',
-        'https://www.cursor.com/bot/mcp/oauth/callback',
-    }:
+    if value in GROK_CALLBACKS:
         return True
     if parsed.scheme=='https' and parsed.netloc=='chatgpt.com':
         return parsed.path.startswith('/connector/oauth/') and not parsed.query
@@ -137,6 +139,19 @@ def consent(store, values):
                          (token_hash(code),actor['id'],pending['client_id'],pending['redirect_uri'],
                           pending['challenge'],deadline(1/12)))
     return pending['redirect_uri']+'?'+urlencode({'code':code,'state':pending['state']})
+
+
+def browser_return(location):
+    callback = location.partition('?')[0]
+    if callback not in GROK_CALLBACKS:
+        return None
+    # End the form submission on our origin before navigating through the
+    # connector's callback and any redirects performed by the connector.
+    href = html.escape(location, quote=True)
+    return ('<!doctype html><html><head><meta charset="utf-8"><title>Return to Grok</title></head>'
+            '<body><p><a id="oauth-return" rel="noreferrer" href="'+href+'">Continue to Grok</a></p>'
+            '<script>location.replace(document.getElementById("oauth-return").href)</script>'
+            '</body></html>').encode()
 
 
 def exchange(store, values, base):

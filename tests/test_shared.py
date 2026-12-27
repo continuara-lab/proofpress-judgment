@@ -86,6 +86,58 @@ class SharedDogfood(unittest.TestCase):
         self.assertEqual(c['digest'],current['authority']['candidate_digest'])
         self.assertFalse(any(x['status']=='active' for x in self.store.visible(self.first,'personal')))
 
+    def test_global_personal_candidate_checks_conflicts_in_specific_projects(self):
+        self.store.set_policy(self.first,True,False)
+        specific=self.capture(self.first,'personal','Use descriptive headings')
+        self.approve(self.first,specific)
+        candidate=self.capture(self.bot,'personal','Use short headings',project='')
+        row=next(x for x in self.store.visible(self.first) if x['id']==candidate['id'])
+        compared=[(x['id'],x['digest']) for x in self.store.candidate_set(self.first,row)]
+        self.assertEqual([(specific['id'],specific['digest'])],compared)
+        self.assertFalse(self.store.apply_evaluation(row,{'choice':'supported'},self.store.policy(self.first['id'],'personal'),compared))
+
+    def test_revision_of_active_base_continues_after_rejection(self):
+        original=self.capture(self.first,'personal','Use sentence case')
+        self.approve(self.first,original)
+        prior=self.capture(self.bot,'personal','Use sentence case in headers',revises=original['id'],base_digest=original['digest'])
+        newer=self.capture(self.bot,'personal','Use sentence case in titles',revises=original['id'],base_digest=prior['digest'])
+        self.store.review(self.first,newer['id'],newer['version'],newer['digest'],'reject')
+        self.assertRaises(JudgmentError,self.capture,self.bot,'personal','Stale proposal',revises=original['id'],base_digest=prior['digest'])
+        revised=self.capture(self.bot,'personal','Use sentence case in captions',revises=original['id'],base_digest=original['digest'])
+        self.assertEqual(4,revised['version'])
+        row=next(x for x in self.store.visible(self.first) if x['id']==revised['id'] and x['version']==4)
+        self.assertEqual([{'relation':'revises','id':original['id'],'version':newer['version'],'digest':newer['digest']}],row['body']['links'])
+
+    def test_obsolete_revisions_do_not_consume_learning_batch(self):
+        self.store.set_policy(self.first,True,False)
+        head=self.capture(self.bot,'personal','Draft preference v1')
+        for version in range(2,22):
+            head=self.capture(self.bot,'personal',f'Draft preference v{version}',revises=head['id'],base_digest=head['digest'])
+        with patch('judgment_layer.shared_learning.model_configured',return_value=True), patch('judgment_layer.shared_learning.verify_candidate',return_value={'choice':'supported'}) as verify:
+            evaluate_pending(self.path)
+        self.assertEqual([head['version']],[call.args[0]['version'] for call in verify.call_args_list])
+        current=next(x for x in self.store.visible(self.first) if x['id']==head['id'] and x['version']==head['version'])
+        self.assertEqual('active',current['status'])
+
+    def test_automated_revision_preserves_new_and_inherited_restrictions(self):
+        self.store.set_policy(self.first,True,False)
+        original=self.capture(self.first,'personal','Verify the website draft',conditions={'urgent':True},
+                              limits=['Website work only'],task_criteria='Urgent website work')
+        self.approve(self.first,original)
+        revision={'revises':original['id'],'base_digest':original['digest']}
+        self.assertRaises(JudgmentError,self.capture,self.bot,'personal','Wrong conditions',conditions={'urgent':False},**revision)
+        self.assertRaises(JudgmentError,self.capture,self.bot,'personal','Wrong criteria',task_criteria='Any work',**revision)
+        revised=self.capture(self.bot,'personal','Verify and preview the website draft',conditions={'internal_draft':True},
+                             limits=['Preview only'],**revision)
+        self.approve(self.first,revised)
+        row=next(x for x in self.store.visible(self.first) if x['id']==revised['id'] and x['version']==2)
+        applicability=row['body']['applicability']
+        self.assertEqual({'urgent':True,'internal_draft':True},{item['field']:item['equals'] for item in applicability['when']})
+        self.assertEqual(['Website work only','Preview only'],applicability['limits'])
+        self.assertEqual('Urgent website work',applicability['task_criteria'])
+        self.assertEqual([],self.evaluate(self.first,'personal',facts={'urgent':True})['guidance'])
+        self.assertEqual([revised['id']],[x['id'] for x in self.evaluate(self.first,'personal',facts={'urgent':True,'internal_draft':True},task='Preview a website draft')['guidance']])
+
     def test_dream_preserves_applicability_and_skips_disabled_observations(self):
         for index in range(101):
             self.store.observation(self.first,{'visibility':'personal','project':'continuara/website','kind':'feedback','note':f'Feedback {index}','source_ref':'synthetic:first'})

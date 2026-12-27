@@ -66,7 +66,10 @@ def evaluate_pending(path):
     store=SharedStore(path)
     try:
         rows=store.db.execute("""SELECT revisions.* FROM revisions JOIN users ON users.id=revisions.user_id
-            WHERE status='pending' AND evaluation IS NULL AND ((visibility='personal' AND users.personal_auto=1)
+            WHERE status='pending' AND evaluation IS NULL
+            AND NOT EXISTS (SELECT 1 FROM revisions AS newer
+                WHERE newer.id=revisions.id AND newer.version>revisions.version)
+            AND ((visibility='personal' AND users.personal_auto=1)
             OR (visibility='team' AND EXISTS (SELECT 1 FROM settings WHERE key='team_auto' AND value='1')))
             ORDER BY revisions.created LIMIT 20""").fetchall()
         for raw in rows:

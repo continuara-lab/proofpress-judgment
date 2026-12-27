@@ -271,26 +271,39 @@ class SharedStore:
         with self.transaction():
             previous = value.get('revises')
             if previous:
-                existing = next((x for x in self.visible(actor) if x['id']==previous and x['visibility']==visibility
-                                 and x['project']==project and x['status'] in {'active','pending'}), None)
-                if not existing or (visibility=='personal' and existing['user_id']!=actor['id']):
+                history = [x for x in self.visible(actor) if x['id']==previous and x['visibility']==visibility
+                           and x['project']==project]
+                if not history:
                     raise JudgmentError('Cannot revise an unavailable judgment')
-                head = self.db.execute('SELECT max(version) FROM revisions WHERE id=?', (previous,)).fetchone()[0]
-                if existing['version'] != head or value.get('base_digest') != existing['digest']:
+                head = max(history, key=lambda x: x['version'])
+                existing = head
+                if head['status'] == 'rejected':
+                    existing = next((x for x in history if x['status']=='active'), None)
+                if not existing or existing['status'] not in {'active','pending'} or value.get('base_digest') != existing['digest']:
                     raise JudgmentError('Judgment changed; re-read the current version')
                 body['id'] = previous
-                body['version'] = head + 1
-                body['links'] = [{'relation':'revises','id':previous,'version':head,'digest':existing['digest']}]
+                body['version'] = head['version'] + 1
+                # AJF links track allocated versions even when editing resumes from an older active base.
+                body['links'] = [{'relation':'revises','id':previous,'version':head['version'],'digest':head['digest']}]
                 decision_key = existing['decision_key']
                 if actor['kind'] != 'session':
                     original = existing['body']['applicability']
-                    body['applicability']['when'] = original['when']
-                    body['applicability']['limits'] = original['limits']
+                    inherited_facts = {item['field']:item['equals'] for item in original['when']}
+                    if any(field in inherited_facts and canonical(inherited_facts[field]) != canonical(fact)
+                           for field, fact in facts.items()):
+                        raise JudgmentError('An automated revision cannot change an inherited condition')
+                    merged_facts = {**inherited_facts, **facts}
+                    body['applicability']['when'] = [{'field':field,'equals':fact} for field,fact in merged_facts.items()]
+                    merged_limits = list(dict.fromkeys(original['limits'] + (limits if 'limits' in value else [])))
+                    if len(merged_limits) > 12:
+                        raise JudgmentError('Too many combined limits; review this revision manually')
+                    body['applicability']['limits'] = merged_limits
                     for field in ('valid_from', 'valid_until'):
                         if field in original:
                             body['applicability'][field] = original[field]
                     if original.get('task_criteria'):
-                        # Automated revisions must never relax existing semantic criteria.
+                        if criteria and criteria != original['task_criteria']:
+                            raise JudgmentError('Review changes to inherited task criteria manually')
                         body['applicability']['task_criteria'] = original['task_criteria']
             else:
                 for item in self.visible(actor, visibility, project=project):
@@ -308,7 +321,7 @@ class SharedStore:
 
     def candidate_set(self, actor, row):
         # Compare potentially overlapping records; never inspect another user's private judgments.
-        return [x for x in self.visible(actor, row['visibility'], active=True, project=row['project'])
+        return [x for x in self.visible(actor, row['visibility'], active=True, project=row['project'] or None)
                 if x['id'] != row['id'] and (row['visibility']=='personal' or x['visibility']=='team')]
 
     def apply_evaluation(self, row, model_result, policy, compared):

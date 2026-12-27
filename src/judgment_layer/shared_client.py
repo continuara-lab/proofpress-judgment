@@ -176,6 +176,20 @@ def backfill(args):
 
 
 
+def claude_guidance(judgments, receipt):
+    lines = ['Applicable Proofpress judgments for this task (advisory)']
+    for judgment in judgments:
+        lines.append('- ' + judgment['statement'])
+        if judgment['limits']:
+            lines.append('  Scope: ' + ' '.join(judgment['limits']))
+    lines.extend([
+        'Before finishing, check that the changed work follows these judgments within their scope.',
+        'For requested captures or observations, use proofpress shared capture or observe with bounded, non-sensitive evidence.',
+        'Proofpress receipt: ' + receipt,
+    ])
+    return '\n'.join(lines)
+
+
 def hook(args):
     try:
         value=json.load(sys.stdin); config=profile()
@@ -202,6 +216,11 @@ def hook(args):
                     pass
             guidance={'judgments':result['guidance'],'conflicts':result['conflicts'],'receipt':result['receipt_id'],
                       'review_ui':config['url'],'scope':entry['visibility'],'project':entry['project'],'task_id':result['task_id']}
+            needs_task_context = user_scope and not task and any(
+                item.get('reason')=='semantic_context_unavailable' for item in result.get('skipped',[]))
+            if args.host=='claude-code' and guidance['judgments'] and not guidance['conflicts'] and not needs_task_context:
+                context = claude_guidance(guidance['judgments'], guidance['receipt'])
+                return {'hookSpecificOutput':{'hookEventName':kind,'additionalContext':context}}
             capture_scope = ("Default reusable personal feedback to visibility=personal and project=\"\" so it applies across projects. "
                              "Use a narrower project or condition when supported by the feedback. Capture team guidance only for an explicitly mapped team project and reusable team feedback. "
                              if user_scope else "Use this task's scope and project; keep personal feedback private unless clearly team-relevant. ")
@@ -216,7 +235,7 @@ def hook(args):
                           "When the user asks to record sourced outcomes, corrections or discoveries, use `proofpress shared observe --from -` "
                           "(visibility, project, kind, note, source_ref, task_id, judgment_id when known). "
                           "Do not include raw transcripts, credentials, or private source material. If guidance conflicts, ask the human via the review UI; do not claim authorization.")
-            if user_scope and not task and any(item.get('reason')=='semantic_context_unavailable' for item in result.get('skipped',[])):
+            if needs_task_context:
                 instructions += (" Some judgments need a task description. If the task can be described with a short, non-sensitive task type, "
                                  "call `proofpress shared evaluate --from -` once with that description as `task` and reuse the supplied scope as `visibility`, "
                                  "project and task_id. Exclude private prompts, customer data and source text.")

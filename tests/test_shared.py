@@ -246,15 +246,19 @@ class SharedDogfood(unittest.TestCase):
                 self.assertIn('oauth-protected-resource',failure.exception.headers['WWW-Authenticate'])
                 with opener.open(base+'/.well-known/oauth-protected-resource/mcp') as response:
                     self.assertEqual(base+'/mcp',json.load(response)['resource'])
-                redirect='https://chatgpt.com/connector/oauth/synthetic'
-                with post('/oauth/register',{'redirect_uris':[redirect]}) as response:
+                redirect='https://www.cursor.com/agents/mcp/oauth/callback'
+                alternate='https://www.cursor.com/bot/mcp/oauth/callback'
+                with self.assertRaises(HTTPError) as untrusted:
+                    post('/oauth/register',{'redirect_uris':[redirect+'?next=https://other.example']})
+                self.assertEqual(400,untrusted.exception.code)
+                with post('/oauth/register',{'redirect_uris':[redirect,alternate]}) as response:
                     client=json.load(response)['client_id']
                 verifier='x'*43
                 challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
                 query=urlencode({'client_id':client,'redirect_uri':redirect,'response_type':'code',
                     'code_challenge_method':'S256','code_challenge':challenge,'state':'test'})
                 with opener.open(base+'/oauth/authorize?'+query) as response:
-                    self.assertIn("form-action 'self' https://chatgpt.com;",response.headers['Content-Security-Policy'])
+                    self.assertIn("form-action 'self' https://www.cursor.com;",response.headers['Content-Security-Policy'])
                     pending=re.search(r'name="request" value="([^"]+)"',response.read().decode())[1]
                 with self.assertRaises(HTTPError) as redirect_response:
                     post('/oauth/authorize',{'request':pending,'name':'A','password':'synthetic-password-a'},True)
